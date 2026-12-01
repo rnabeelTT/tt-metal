@@ -38,6 +38,7 @@ MESH_BY_DEVICE: dict[str, str] = {
     "P150X2": "1x2",
     "P300X2": "2x2",
     "P150X4": "2x2",
+    "QB2": "2x2",
 }
 
 FPS = 24
