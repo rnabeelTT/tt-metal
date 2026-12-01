@@ -199,6 +199,7 @@ LTX25_VIDEO_VAE_CONV = "vae/ltx-2.5-video-vae-conv-bf16.safetensors"
 LTX25_VIDEO_VAE_DIFF = "vae/ltx-2.5-video-vae-bf16.safetensors"
 LTX25_VIDEO_VAE = LTX25_VIDEO_VAE_CONV  # alias used by the distilled pipeline
 LTX25_AUDIO_VAE = "vae/ltx-2.5-audio-vae-bf16.safetensors"
+LTX25_DURATION_HEAD = "model_patches/ltx-2.5-duration-head-bf16.safetensors"
 LTX25_SPATIAL_UPSAMPLER = "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
 # Last place the 2.5 conv VAE is looked for when neither LTX25_VIDEO_VAE nor the root has it.
 LTX25_VIDEO_VAE_CONV_DEFAULT = "/var/tmp/fasth3/models/ltx-2.5/" + LTX25_VIDEO_VAE_CONV

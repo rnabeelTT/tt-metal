@@ -2349,6 +2349,23 @@ class LTXDistilledPipeline(LTXPipeline):
         self._prepare_transformer(0)
         if self.dynamic_load:
             logger.info(f"Transformer prepare: {time.time() - t0:.1f}s")
+        if os.environ.get("LTX_DEBUG_PLACEMENT") == "1":
+
+            def _addr(m):
+                ps = [p for _, p in m.named_parameters() if p._data is not None] if m is not None else []
+                return hex(ps[0]._data.buffer_address()) if ps else None
+
+            logger.info(
+                "placement: dit=%s ups=%s vae=%s mel=%s voc=%s enc=%s"
+                % (
+                    _addr(self.transformer),
+                    _addr(self.upsampler),
+                    _addr(self.vae_decoder),
+                    _addr(self.tt_mel_decoder),
+                    _addr(self.tt_vocoder_with_bwe),
+                    _addr(self.vae_encoder),
+                )
+            )
 
         logger.info(
             f"Stage 1: {s1_height}x{s1_width}, {len(s1_sigmas) - 1} steps"

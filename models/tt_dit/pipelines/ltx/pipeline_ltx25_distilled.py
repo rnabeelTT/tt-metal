@@ -15,6 +15,7 @@ Known gaps (not required for distilled T2V):
 
 from __future__ import annotations
 
+import collections
 import json
 import os
 
@@ -31,6 +32,7 @@ from ...utils import cache as cache_module
 from ...utils.ltx import (
     LTX25_AUDIO_VAE,
     LTX25_DISTILLED_TRANSFORMER,
+    LTX25_DURATION_HEAD,
     LTX25_SPATIAL_UPSAMPLER,
     LTX25_TEXT_ENCODER,
     LTX25_VIDEO_VAE_CONV_DEFAULT,
@@ -226,6 +228,43 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
                 super()._ensure_vae_decoder_frames(num_frames)
         self._register_coresident_exclusions()
         logger.info(f"LTX-2.5: serving shape {key} (was {cur}); {len(bank)} other shape(s) stashed")
+
+    def encode_prompts(self, prompts, *, use_cache: bool = True):
+        """Memoize the last few single-prompt encodes in RAM, so ``predict_num_frames`` followed by
+        ``generate`` encodes once (the Gemma-4 pair has no disk-cache identity)."""
+        if len(prompts) != 1:
+            return super().encode_prompts(prompts, use_cache=use_cache)
+        memo = self.__dict__.setdefault("_prompt_memo", collections.OrderedDict())
+        key = prompts[0]
+        if key in memo:
+            memo.move_to_end(key)
+            return memo[key]
+        result = super().encode_prompts(prompts, use_cache=use_cache)
+        memo[key] = result
+        while len(memo) > 16:
+            memo.popitem(last=False)
+        return result
+
+    def predict_num_frames(self, prompt: str, *, min_seconds: float = 1.0, max_seconds: float = 20.0) -> int:
+        """Upstream auto-duration: the LTX-2.5 duration head reads the prompt's connector outputs and
+        predicts the shot length, clamped to [min_seconds, max_seconds] and snapped to 8k+1 frames."""
+        from ...models.duration_head_ltx import DurationHead, seconds_to_num_frames
+
+        head = self.__dict__.get("_duration_head")
+        if head is None:
+            path = default_ltx25_path(LTX25_DURATION_HEAD)
+            if path is None:
+                raise FileNotFoundError(f"LTX-2.5 duration head not found ({LTX25_DURATION_HEAD})")
+            head = self._duration_head = DurationHead.from_checkpoint(path)
+        ((v_embeds, a_embeds),) = self.encode_prompts([prompt], use_cache=self.dynamic_load)
+        v = v_embeds if v_embeds.dim() == 3 else v_embeds.unsqueeze(0)
+        a = None if a_embeds is None else (a_embeds if a_embeds.dim() == 3 else a_embeds.unsqueeze(0))
+        seconds = float(head(v, a).item())
+        frames = seconds_to_num_frames(
+            seconds, fps=self.fps, min_frames=round(min_seconds * self.fps), max_frames=round(max_seconds * self.fps)
+        )
+        logger.info(f"duration head: {seconds:.2f} s -> {frames} frames @ {self.fps:g} fps")
+        return frames
 
     def reset_traces(self) -> None:
         """Release every captured trace, the stage transition's included, so the next traced gen captures

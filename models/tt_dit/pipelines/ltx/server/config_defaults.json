@@ -16,7 +16,7 @@
       "traced": true,
       "l1_small_size": 32768,
       "trace_region_size": 500000000,
-      "decoder": "conv",
+      "decoder": "diffvae",
       "precision": "bf16 DiT, HiFi2; 8+3 steps",
       "tiers": [
         "540p",

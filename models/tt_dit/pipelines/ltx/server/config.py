@@ -82,13 +82,19 @@ def _env_int(name: str, default: int) -> int:
 
 
 def snap_frames(num_frames: int) -> int:
-    """Round up onto the 8n+1 grid the causal VAE decodes exactly."""
+    """Floor onto the 8n+1 grid the causal VAE decodes exactly, like upstream ``snap_frames_to_grid``."""
     n = max(int(num_frames), 9)
-    return ((n - 1 + TEMPORAL_COMPRESSION - 1) // TEMPORAL_COMPRESSION) * TEMPORAL_COMPRESSION + 1
+    return ((n - 1) // TEMPORAL_COMPRESSION) * TEMPORAL_COMPRESSION + 1
 
 
 def frames_for_seconds(seconds: float) -> int:
     return snap_frames(round(float(seconds) * FPS) + 1)
+
+
+#: Upstream ``PipelineParams.seed``: a request without a seed reproduces the reference CLI's default.
+DEFAULT_SEED = 10
+#: Upstream ``AutoDuration`` bounds for the duration head.
+AUTO_MIN_SECONDS, AUTO_MAX_SECONDS = 1.0, 20.0
 
 
 @dataclass

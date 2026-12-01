@@ -30,7 +30,18 @@ from typing import Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .config import CANVAS_MULTIPLE, FPS, MAX_PROMPT_CHARS, TIERS, ServerConfig, frames_for_seconds, snap_frames
+from .config import (
+    AUTO_MAX_SECONDS,
+    AUTO_MIN_SECONDS,
+    CANVAS_MULTIPLE,
+    DEFAULT_SEED,
+    FPS,
+    MAX_PROMPT_CHARS,
+    TIERS,
+    ServerConfig,
+    frames_for_seconds,
+    snap_frames,
+)
 
 log = logging.getLogger("ltx25.server")
 
@@ -112,10 +123,11 @@ class NormalizedRequest:
     prompt: str
     width: int
     height: int
-    num_frames: int
+    num_frames: int | None  # None: the duration head picks it (upstream auto-duration)
     seed: int
     mode: str
-    images: list[tuple[bytes, int, float]] = field(default_factory=list)  # (bytes, pixel frame, strength)
+    images: list[tuple[bytes, int, float]] = field(default_factory=list)  # (bytes, pixel frame, strength); -1 = last
+    max_frames: int = 0  # the tier's cap, which bounds an auto duration
 
     def as_dict(self) -> dict:
         return {
@@ -124,10 +136,10 @@ class NormalizedRequest:
             "width": self.width,
             "height": self.height,
             "num_frames": self.num_frames,
-            "duration_s": round(self.num_frames / FPS, 3),
+            "duration_s": None if self.num_frames is None else round(self.num_frames / FPS, 3),
             "fps": FPS,
             "seed": self.seed,
-            "images": [{"frame": f, "strength": s} for _b, f, s in self.images],
+            "images": [{"frame": "last" if f < 0 else f, "strength": s} for _b, f, s in self.images],
         }
 
 
@@ -161,9 +173,9 @@ def normalize(req: GenerationRequest, cfg: ServerConfig) -> NormalizedRequest:
     elif req.duration_seconds is not None:
         num_frames = frames_for_seconds(req.duration_seconds)
     else:
-        num_frames = cfg.default_frames
+        num_frames = None  # upstream default: the duration head predicts the length from the prompt
     max_frames = cfg.max_frames[tier]
-    if num_frames > max_frames:
+    if num_frames is not None and num_frames > max_frames:
         raise ValueError(
             f"{num_frames} frames ({num_frames / FPS:.1f} s) exceeds the {tier} limit of {max_frames} "
             f"frames ({max_frames / FPS:.1f} s) on profile {cfg.profile}"
@@ -175,11 +187,12 @@ def normalize(req: GenerationRequest, cfg: ServerConfig) -> NormalizedRequest:
         if p.position == "first":
             frame = 0
         elif p.position == "last":
-            frame = num_frames - 1
+            frame = -1 if num_frames is None else num_frames - 1
         else:
             frame = int(p.position)
-            if not 0 <= frame < num_frames:
-                raise ValueError(f"image position {frame} is outside the clip (0..{num_frames - 1})")
+            limit = num_frames or max_frames
+            if not 0 <= frame < limit:
+                raise ValueError(f"image position {frame} is outside the clip (0..{limit - 1})")
         images.append((p.decode(), frame, float(p.strength)))
     if len({f for _b, f, _s in images}) != len(images):
         raise ValueError("two image prompts target the same frame")
@@ -189,7 +202,7 @@ def normalize(req: GenerationRequest, cfg: ServerConfig) -> NormalizedRequest:
         raise ValueError("mode t2va takes no images")
     if mode != "t2va" and not images:
         raise ValueError(f"mode {mode} needs at least one image")
-    seed = req.seed if req.seed is not None else int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF
+    seed = req.seed if req.seed is not None else DEFAULT_SEED
     return NormalizedRequest(
         prompt=req.prompt.strip(),
         width=width,
@@ -197,7 +210,8 @@ def normalize(req: GenerationRequest, cfg: ServerConfig) -> NormalizedRequest:
         num_frames=num_frames,
         seed=seed,
         mode=mode,
-        images=sorted(images, key=lambda t: t[1]),
+        images=sorted(images, key=lambda t: t[1] if t[1] >= 0 else 1 << 30),
+        max_frames=max_frames,
     )
 
 
@@ -409,6 +423,13 @@ class LTXEngine:
                 if self._trace_sig is None:
                     self._trace_sig = (req.width, req.height, req.num_frames)  # the first warm shape is traced
                 self._generate(req, Job(req=req))
+            if rec.get("decoder") == "diffvae" and rec.get("traced"):
+                # The DiffVAE keeps its neighborhood-attention plans (index tables, masks) on device after
+                # the first decode, so every later DiT reload lands above them -- not where the boot-time
+                # capture placed it. Re-capture once with the plans resident; placement is stable after.
+                t_r = time.time()
+                self.pipeline.rewarm()
+                self.log(f"re-captured the traces beside the DiffVAE plan cache in {time.time() - t_r:.1f} s")
             self.boot_s["warmup_s"] = round(time.time() - t0, 1)
             self.log(f"Warm up complete in {self.boot_s['warmup_s']} s")
         self.boot_s["total_s"] = round(time.time() - self.started, 1)
@@ -466,6 +487,20 @@ class LTXEngine:
     def _generate(self, req: NormalizedRequest, job: Job) -> dict:
         dest = Path(self.cfg.out_dir) / f"{job.id}.mp4"
         dest.parent.mkdir(parents=True, exist_ok=True)
+        if req.num_frames is None:
+            # Upstream auto-duration, bounded by the canvas tier's cap on this profile.
+            job.set_phase("encoding")
+            t_d = time.time()
+            max_s = min(AUTO_MAX_SECONDS, (req.max_frames or self.cfg.default_frames) / FPS)
+            req.num_frames = self.pipeline.predict_num_frames(
+                req.prompt, min_seconds=AUTO_MIN_SECONDS, max_seconds=max_s
+            )
+            job.timings["duration_head_s"] = round(time.time() - t_d, 3)
+            for i, (raw, frame, strength) in enumerate(req.images):
+                if frame >= req.num_frames:
+                    raise ValueError(f"image position {frame} is past the predicted clip ({req.num_frames} frames)")
+            self.log(f"{job.id}: duration head picked {req.num_frames} frames ({req.num_frames / FPS:.2f} s)")
+        req.images = [(raw, req.num_frames - 1 if frame < 0 else frame, st) for raw, frame, st in req.images]
         images = self._write_images(req, job) if req.images else None
         # Traces hold the warmed shape only. Anything else -- another canvas or length, or the per-token
         # i2v graph -- runs eager, which is byte-identical: capturing outside warmup would compile inside
