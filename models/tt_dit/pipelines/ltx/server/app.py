@@ -12,6 +12,7 @@ means "ready to generate". A load failure raises out of the lifespan and the con
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import queue
@@ -56,6 +57,9 @@ async def lifespan(_app: FastAPI):
         t0 = time.time()
         await run_in_threadpool(ENGINE.shutdown)
         log.info(f"shutdown complete in {time.time() - t0:.1f} s")
+        # The mesh is closed. UMD's chip lock was taken by the worker thread that opened it, and its static
+        # teardown on the main thread aborts unlocking it (EPERM -> SIGSEGV, exit 139); exit cleanly instead.
+        atexit.register(os._exit, 0)
 
 
 app = FastAPI(title="LTX-2.5 on Tenstorrent", version="1.0.0", lifespan=lifespan)

@@ -302,8 +302,12 @@ class LTXPipeline:
         self.mesh_device = mesh_device
         self.parallel_config = parallel_config
         self.ccl_manager = ccl_manager
+        # LTX_ENCODER_FSDP=1 also shards the text encoder's weights across mesh axis 0 (gathered per op), halving
+        # its footprint on a 2-row mesh so it can stay resident beside the DiT instead of being paged per prompt.
+        encoder_fsdp = os.environ.get("LTX_ENCODER_FSDP", "0") == "1" and self.mesh_device.shape[0] > 1
         self.encoder_parallel_config = EncoderParallelConfig(
             tensor_parallel=ParallelFactor(factor=self.mesh_device.shape[1], mesh_axis=1),
+            sequence_parallel=ParallelFactor(factor=self.mesh_device.shape[0], mesh_axis=0) if encoder_fsdp else None,
         )
         # Capture the DiT forward as a ttnn trace on the first step, replay after. The Tracers
         # (one per fixed shape "s1"/"s2") live in the @traced_function cache on

@@ -67,7 +67,7 @@ serve_profiles:
     hardware: p300x2
     mesh_device: QB2
   - name: p300x2-fast
-    description: QuietBox 2, bf8 DiT linears and the 6+1-step schedule; ~30% faster, slightly softer.
+    description: QuietBox 2, bf8 DiT linears, 6+1 steps, every model resident; ~2.5x faster, slightly softer.
     hardware: p300x2
     mesh_device: QB2
     env:
@@ -81,3 +81,20 @@ verify:
   - "import json; from pathlib import Path; r = json.loads(Path('/opt/tt-metal/models/tt_dit/pipelines/ltx/server/config_defaults.json').read_text()); assert 'p300x2' in r['profiles']"
   - "import av; assert av.__version__ == '17.0.1', av.__version__"
   - "import numpy; assert numpy.__version__.startswith('1.'), numpy.__version__"
+
+card:
+  attribution: >
+    Derived from Lightricks/LTX-2.5 (the distilled 22B checkpoint, weights unmodified). The TTNN port is the
+    tt_dit LTX pipeline (models/tt_dit/pipelines/ltx) with the LTX-2.5 Gemma-4 text path.
+  description: >
+    LTX-2.5 distilled: a 22B joint audio-video diffusion transformer that generates a video clip and its
+    synchronised stereo soundtrack from a text prompt, optionally conditioned on a first frame, a last frame or
+    interior keyframes. Everything runs on device: the Gemma-4 12B text encoder, the two-stage DiT (half-resolution
+    denoise, 2x latent upsample, full-resolution refine), the video VAE and the audio VAE + vocoder.
+  architecture: 48-block AV DiT (4096 hidden, 32 heads), Gemma-4 12B text encoder, causal conv video VAE, mel VAE + BWE vocoder
+  status: Experimental community bring-up
+  intended_use: >
+    Short generated video clips with sound (up to ~10 s at 540p, 5 s at 720p), one request at a time, from a text
+    prompt or a prompt plus conditioning images.
+  out_of_scope_use: >
+    The non-distilled (Pro) checkpoint, IC-LoRAs, the temporal upscaler and video-to-video are not included.

@@ -36,7 +36,8 @@
         }
       ],
       "env": {
-        "LTX_QUALITY": "high"
+        "LTX_QUALITY": "high",
+        "LTX_ENCODER_FSDP": "1"
       }
     },
     "p300x2-fast": {
@@ -46,7 +47,7 @@
       "num_links": 2,
       "topology": "linear",
       "is_fsdp": false,
-      "dynamic_load": true,
+      "dynamic_load": false,
       "traced": true,
       "l1_small_size": 32768,
       "trace_region_size": 500000000,
@@ -70,7 +71,8 @@
         }
       ],
       "env": {
-        "LTX_QUALITY": "medium"
+        "LTX_QUALITY": "medium",
+        "LTX_ENCODER_FSDP": "1"
       }
     }
   }
