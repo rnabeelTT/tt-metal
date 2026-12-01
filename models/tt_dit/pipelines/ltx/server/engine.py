@@ -131,9 +131,13 @@ class NormalizedRequest:
         }
 
 
+def _tier_cap(tier: str) -> int:
+    return max(w * h for w, h in TIERS[tier].values())
+
+
 def _tier_of(width: int, height: int) -> str:
-    short = min(width, height)
-    return "540p" if short <= 768 else ("720p" if short <= 1088 and max(width, height) <= 1408 else "1080p")
+    """The smallest tier whose pixel budget holds the canvas (1080p if none does)."""
+    return next((t for t in TIERS if width * height <= _tier_cap(t)), "1080p")
 
 
 def normalize(req: GenerationRequest, cfg: ServerConfig) -> NormalizedRequest:
@@ -144,9 +148,8 @@ def normalize(req: GenerationRequest, cfg: ServerConfig) -> NormalizedRequest:
         tier = _tier_of(width, height)
         if tier not in cfg.tiers:
             raise ValueError(f"{width}x{height} is a {tier} canvas; profile {cfg.profile} serves {cfg.tiers}")
-        cap = TIERS[tier]["1:1"]
-        if width * height > cap[0] * cap[1] * 1.02:
-            raise ValueError(f"{width}x{height} exceeds the {tier} pixel budget ({cap[0]}x{cap[1]})")
+        if width * height > _tier_cap(tier):
+            raise ValueError(f"{width}x{height} exceeds the largest served canvas ({_tier_cap(tier)} pixels)")
     else:
         tier = req.resolution or cfg.default_tier
         if tier not in cfg.tiers:
@@ -275,6 +278,8 @@ class LTXEngine:
         self._current: Job | None = None
         self._thread = threading.Thread(target=self._run, name="ltx-worker", daemon=True)
         self._tmp = Path(tempfile.mkdtemp(prefix="ltx25-img-"))
+        self._trace_sig: tuple | None = None  # (width, height, frames) the traces hold
+        self._traces_dirty = False  # an eager gen ran since the last capture; see _generate
 
     # ---------------------------------------------------------------- lifecycle
     def start(self) -> None:
@@ -325,8 +330,7 @@ class LTXEngine:
         self._fabric = self.cfg.mesh_rows * self.cfg.mesh_cols > 1
         if self._fabric:
             ttnn.set_fabric_config(
-                ttnn.FabricConfig.FABRIC_1D_RING if rec.get("topology") == "ring" else ttnn.FabricConfig.FABRIC_1D,
-                ttnn.FabricReliabilityMode.STRICT_SYSTEM_HEALTH_SETUP_MODE,
+                ttnn.FabricConfig.FABRIC_1D_RING if rec.get("topology") == "ring" else ttnn.FabricConfig.FABRIC_1D
             )
         kwargs = {"l1_small_size": int(rec.get("l1_small_size", 32768))}
         if rec.get("trace_region_size"):
@@ -346,7 +350,7 @@ class LTXEngine:
             os.environ.setdefault("TT_DIT_HOST_WEIGHT_CACHE", "1")
         for key, value in self.cfg.record.get("env", {}).items():
             os.environ.setdefault(key, str(value))
-        from ...utils.ltx import apply_quality_env
+        from ....utils.ltx import apply_quality_env
 
         # LTX_QUALITY=high|medium|fast -> the quant preset and sigma schedules, read at pipeline import.
         apply_quality_env()
@@ -367,7 +371,7 @@ class LTXEngine:
         diffvae = rec.get("decoder") == "diffvae"
         diffvae_options = None
         if diffvae:
-            from ...models.vae.diffvae_ltx import DiffVAEOptions
+            from ....models.vae.diffvae_ltx import DiffVAEOptions
 
             diffvae_options = DiffVAEOptions.production(slab_frames=int(rec.get("diffvae_slab_frames", 78)) or None)
         t0 = time.time()
@@ -402,6 +406,8 @@ class LTXEngine:
                     seed=0,
                     mode="t2va",
                 )
+                if self._trace_sig is None:
+                    self._trace_sig = (req.width, req.height, req.num_frames)  # the first warm shape is traced
                 self._generate(req, Job(req=req))
             self.boot_s["warmup_s"] = round(time.time() - t0, 1)
             self.log(f"Warm up complete in {self.boot_s['warmup_s']} s")
@@ -461,8 +467,27 @@ class LTXEngine:
         dest = Path(self.cfg.out_dir) / f"{job.id}.mp4"
         dest.parent.mkdir(parents=True, exist_ok=True)
         images = self._write_images(req, job) if req.images else None
+        # Traces hold the warmed shape only. Anything else -- another canvas or length, or the per-token
+        # i2v graph -- runs eager, which is byte-identical: capturing outside warmup would compile inside
+        # the capture (refused by the device), and a second trace family would not fit the trace region.
+        sig = (req.width, req.height, req.num_frames)
+        eager = bool(self.cfg.record.get("traced")) and (bool(req.images) or sig != self._trace_sig)
+        if eager:
+            self._traces_dirty = True
+        elif self._traces_dirty:
+            # An eager gen allocated around the captured traces and the dynamic-load reloads re-placed
+            # weights; replaying the old captures would read stale addresses (a solid grey clip).
+            t_r = time.time()
+            self.pipeline.rewarm()
+            self._traces_dirty = False
+            self.log(f"{job.id}: re-captured the traces after an eager gen in {time.time() - t_r:.1f} s")
         job.set_phase("encoding")
         t0 = time.time()
+        # Eager gens also take the host round-trip between the stages: the device-resident transition
+        # is traced, with its buffers sized for the warmed shape.
+        override = {"LTX_GEN_EAGER_STAGES": "s1,s2", "LTX_DEVICE_RESIDENT": "0"} if eager else {}
+        saved = {k: os.environ.get(k) for k in override}
+        os.environ.update(override)
         try:
             self.pipeline.generate(
                 req.prompt,
@@ -474,13 +499,17 @@ class LTXEngine:
                 seed=req.seed,
             )
         finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
             for path, *_ in images or []:
                 Path(path).unlink(missing_ok=True)
         job.timings["total_s"] = round(time.time() - t0, 3)
-        for label, seconds in (
-            getattr(self.pipeline, "last_timings", {}).items() if hasattr(self.pipeline, "last_timings") else []
-        ):
-            job.timings[label] = round(float(seconds), 3)
+        for label, seconds in getattr(self.pipeline, "last_timings", None) or []:
+            key = label.lower().replace(" ", "_").replace("-", "_") + "_s"
+            job.timings[key] = round(float(seconds), 3)
         job.path = str(dest)
         return {
             "url": f"/v1/videos/generations/{job.id}/download",

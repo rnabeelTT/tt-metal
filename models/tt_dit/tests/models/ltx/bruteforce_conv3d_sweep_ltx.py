@@ -269,3 +269,59 @@ def test_bruteforce_sweep_ltx_portrait_ups_enc(
         hw_product=hw_product,
         max_seconds=float(os.environ.get("SWEEP_MAX_SECONDS", "300")),
     )
+
+
+# LTX-2.5 720p (1280x704) / 121f conv VAE decode on a QuietBox 2 (2x2, h=tp axis 0, w=sp axis 1). None of these
+# per-chip shards had a _BLOCKINGS entry, so every decoder conv took the channel fallback and the warm decode ran
+# 13.9 s. Same layout as the 544p list: padded per-device input dims (exact shard + 2), _BLOCKINGS key, logical H/W.
+_SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO = [
+    # (name,      C_in, C_out, T,   H,   W,  key,            logical_hw)
+    ("s4_res", 128, 128, 123, 90, 162, (123, 88, 160), (176, 320)),
+    ("s4_out", 128, 48, 123, 90, 162, (123, 88, 160), (176, 320)),
+    ("s3_res", 256, 256, 123, 46, 82, (123, 44, 80), (88, 160)),
+    ("s3_chg", 256, 512, 123, 46, 82, (123, 44, 80), (88, 160)),
+    ("s2_res", 512, 512, 63, 46, 82, (63, 44, 80), (88, 160)),
+    ("s1_res", 512, 512, 33, 24, 42, (33, 22, 40), (44, 80)),
+    ("s1_up", 512, 4096, 33, 24, 42, (33, 22, 40), (44, 80)),
+    ("s0_res", 1024, 1024, 18, 13, 22, (18, 11, 20), (22, 40)),
+    ("s0_up", 1024, 4096, 18, 13, 22, (18, 11, 20), (22, 40)),
+    ("s0_conv_in", 128, 1024, 18, 13, 22, (18, 11, 20), (22, 40)),
+]
+
+
+@pytest.mark.parametrize(
+    "device_params",
+    [{"fabric_config": ttnn.FabricConfig.FABRIC_1D, "trace_region_size": TRACE_REGION_SIZE}],
+    indirect=True,
+)
+@pytest.mark.parametrize("mesh_device", [(2, 2)], indirect=True)
+@pytest.mark.parametrize(
+    "layer_name, C_in, C_out, T, H, W, key, logical_hw",
+    _SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO,
+    ids=[l[0] for l in _SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO],
+)
+def test_bruteforce_sweep_ltx25_qb2_720p_121f_halo(
+    mesh_device, device_params, layer_name, C_in, C_out, T, H, W, key, logical_hw
+):
+    out_dir = os.environ.get("SWEEP_OUT_DIR", "sweep_results_ltx25_qb2_720p_121f_halo")
+    run_sweep(
+        mesh_device,
+        C_in,
+        C_out,
+        (3, 3, 3),
+        T,
+        H,
+        W,
+        f"{out_dir}/{layer_name}_{C_in}x{C_out}.json",
+        padding=(0, 0, 0),
+        h_factor=2,
+        w_factor=2,
+        max_combos=int(os.environ.get("SWEEP_MAX_COMBOS", "300")),
+        max_t_block=8,
+        hw_product=(16, 32, 64),
+        halo=HaloSpec(2, 2, *logical_hw),
+        table_key=key,
+        max_seconds=float(os.environ.get("SWEEP_MAX_SECONDS", "720")),
+        near_table=True,
+        combo_watchdog_s=float(os.environ.get("SWEEP_COMBO_WATCHDOG_S", "90")),
+    )

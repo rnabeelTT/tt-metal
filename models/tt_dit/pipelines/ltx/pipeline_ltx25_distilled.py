@@ -199,6 +199,68 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
             return
         super()._ensure_vae_decoder_frames(num_frames)
 
+    def _ensure_shape(self, num_frames: int, height: int, width: int) -> None:
+        """Serve a canvas/length other than the create-time one.
+
+        The latent upsampler and the conv decoder pin their GroupNorm3D and conv shapes at construction.
+        Each shape keeps its own pair: the outgoing pair is evicted (its weights stay in host RAM under
+        TT_DIT_HOST_OFFLOAD, or in the disk cache) and stashed, and a returning shape gets its pair back.
+        """
+        key = (num_frames, height, width)
+        cur = (self._init_num_frames, self._init_height, self._init_width)
+        if key == cur:
+            return
+        bank = self.__dict__.setdefault("_shape_bank", {})
+        for module in (self.upsampler, None if self._diffusion_decoder else self.vae_decoder):
+            if module is not None and module.is_loaded():
+                module.deallocate_weights()
+        bank[cur] = (self.upsampler, self._upsampler_nf, self.vae_decoder, self._vae_decoder_nf)
+        self._init_num_frames, self._init_height, self._init_width = key
+        if key in bank:
+            self.upsampler, self._upsampler_nf, self.vae_decoder, self._vae_decoder_nf = bank.pop(key)
+        else:
+            self.upsampler = self._new_upsampler(num_frames)
+            self._upsampler_nf = num_frames
+            if not self._diffusion_decoder:
+                self._vae_decoder_nf = None  # forces the rebuild at the new canvas
+                super()._ensure_vae_decoder_frames(num_frames)
+        self._register_coresident_exclusions()
+        logger.info(f"LTX-2.5: serving shape {key} (was {cur}); {len(bank)} other shape(s) stashed")
+
+    def reset_traces(self) -> None:
+        """Release every captured trace, the stage transition's included, so the next traced gen captures
+        afresh. A trace bakes buffer addresses; once an eager gen of another shape has allocated (and the
+        dynamic-load reloads have re-placed weights around it), replaying the old captures reads garbage."""
+        self.release_traces()
+        for tracer in type(self)._stage_transition._tracers_keyed.get(self, {}).values():
+            tracer.release_trace()
+        self._t12_io = None
+
+    def rewarm(self) -> None:
+        """Return to the traced (create-time) shape and capture its traces afresh, the way construction
+        does: warmup_buffers preallocates every held trace input before any capture, so the captures
+        write nothing. A lazy capture at gen time would upload inside the capture and be refused."""
+        nf, h, w = self.__dict__.setdefault("_home_shape", (self._init_num_frames, self._init_height, self._init_width))
+        self._ensure_shape(nf, h, w)
+        self.reset_traces()
+        self.warmup_buffers(num_frames=nf, height=h, width=w)
+
+    def generate(self, prompt: str, *, num_frames: int = 121, height: int = 512, width: int = 768, **kwargs):
+        # The create-time shape is the traced one; the audio decoders' traces bake its clip length, and
+        # their tracers do not self-warm before a capture, so any other length decodes audio eager.
+        home = self.__dict__.setdefault("_home_shape", (self._init_num_frames, self._init_height, self._init_width))
+        self._ensure_shape(num_frames, height, width)
+        mel_d, voc = self.tt_mel_decoder, self.tt_vocoder_with_bwe
+        away = (num_frames, height, width) != home and mel_d is not None and voc is not None
+        saved = (mel_d.use_trace, voc.use_trace, voc.use_trace_bwe) if away else None
+        if away:
+            mel_d.use_trace = voc.use_trace = voc.use_trace_bwe = False
+        try:
+            return super().generate(prompt, num_frames=num_frames, height=height, width=width, **kwargs)
+        finally:
+            if away:
+                mel_d.use_trace, voc.use_trace, voc.use_trace_bwe = saved
+
     def _prepare_vae(self) -> None:
         if not self._diffusion_decoder:
             super()._prepare_vae()
