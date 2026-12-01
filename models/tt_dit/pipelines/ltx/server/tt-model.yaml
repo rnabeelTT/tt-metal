@@ -66,6 +66,12 @@ serve_profiles:
     description: QuietBox 2 (two p300 boards, four chips as a 2x2 mesh).
     hardware: p300x2
     mesh_device: QB2
+  - name: p300x2-fast
+    description: QuietBox 2, bf8 DiT linears and the 6+1-step schedule; ~30% faster, slightly softer.
+    hardware: p300x2
+    mesh_device: QB2
+    env:
+      LTX_PROFILE: p300x2-fast
 default_profile: p300x2
 
 verify:

@@ -17,7 +17,7 @@
       "l1_small_size": 32768,
       "trace_region_size": 500000000,
       "decoder": "conv",
-      "precision": "bf16",
+      "precision": "bf16 DiT, HiFi2; 8+3 steps",
       "tiers": [
         "540p",
         "720p"
@@ -37,6 +37,40 @@
       ],
       "env": {
         "LTX_QUALITY": "high"
+      }
+    },
+    "p300x2-fast": {
+      "mesh": "2x2",
+      "sp_axis": 1,
+      "tp_axis": 0,
+      "num_links": 2,
+      "topology": "linear",
+      "is_fsdp": false,
+      "dynamic_load": true,
+      "traced": true,
+      "l1_small_size": 32768,
+      "trace_region_size": 500000000,
+      "decoder": "conv",
+      "precision": "bf8 DiT linears, LoFi; 6+1 steps",
+      "tiers": [
+        "540p",
+        "720p"
+      ],
+      "default_tier": "720p",
+      "default_frames": 121,
+      "max_frames": {
+        "540p": 241,
+        "720p": 121
+      },
+      "warm_shapes": [
+        {
+          "width": 1280,
+          "height": 704,
+          "num_frames": 121
+        }
+      ],
+      "env": {
+        "LTX_QUALITY": "medium"
       }
     }
   }
