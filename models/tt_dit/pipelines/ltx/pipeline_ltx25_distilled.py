@@ -40,6 +40,9 @@ from ...utils.ltx import (
 )
 from .pipeline_ltx_distilled import LTXDistilledPipeline
 
+# Image-conditioning codec round-trip CRF for 2.5 (2.3 uses 33).
+LTX25_IMAGE_CRF = int(os.environ.get("LTX25_IMAGE_CRF", "18"))
+
 
 def _default_gemma3_path() -> str:
     """Local Gemma-3 snapshot for the LTX25_TEXT_STACK=gemma3 A/B, same lookup as the 2.3 tests."""
@@ -91,6 +94,11 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
         # deterministic. Override False only for A/B against the plain Euler path.
         self.use_ancestral_sampler = use_ancestral_sampler
         super().__init__(mesh_device, parallel_config, ccl_manager, **kwargs)
+
+    @staticmethod
+    def _load_conditioning_image(image_path: str, height: int, width: int, crf: int = LTX25_IMAGE_CRF):
+        # Upstream's _PARAMS_SINCE_VERSION has no 2.5 row, so 2.5 inherits the 2.4 conditioning CRF (18).
+        return LTXDistilledPipeline._load_conditioning_image(image_path, height, width, crf=crf)
 
     def _denoise_no_guidance(self, v_embeds, a_embeds, *, trace_key: str | None = None, seed: int = 10, **kwargs):
         from .pipeline_ltx_distilled import ANCESTRAL_NOISE_SEED_OFFSET

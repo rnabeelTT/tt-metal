@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <utility>
 #include <unistd.h>
+#include <sys/mman.h>
 
 #include <tt-metalium/device.hpp>
 #include <tt-metalium/mesh_device.hpp>
@@ -143,6 +144,11 @@ void PinnedMemoryImpl::initialize_from_devices(
     host_offset_ = static_cast<size_t>(host_addr - aligned_base_addr);
     size_t mapped_size = buffer_size + host_offset_;
     void* aligned_host_ptr = reinterpret_cast<void*>(aligned_base_addr);
+
+    // Pin on 4K pages. Pinning a PMD-mapped page-cache folio (an mmapped safetensors or tensorbin, which
+    // recent kernels back with large folios) livelocks in __split_huge_pmd: GUP splits the PMD, the
+    // refault maps it huge again, repeat. MADV_NOHUGEPAGE makes the refault map PTEs. Best effort.
+    madvise(aligned_host_ptr, mapped_size, MADV_NOHUGEPAGE);
 
     // Create one buffer per unique MMIO device, all mapping the same aligned host memory
     std::unordered_map<ChipId, std::unique_ptr<tt::umd::SysmemBuffer>> mmio_buffers;

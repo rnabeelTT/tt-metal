@@ -22,6 +22,10 @@ _1x1sp0tp1nl1_line_is_fsdp0 = pytest.param(
 _2x2sp0tp1nl2_line_is_fsdp1 = pytest.param(
     (2, 2), 0, 1, 2, _line, ttnn.Topology.Linear, True, id="2x2sp0tp1nl2_line_is_fsdp1"
 )
+# QuietBox 2 / p150x4: H on mesh axis 0 like production BH, which the YUV export assumes.
+_2x2sp1tp0nl2_line_is_fsdp1 = pytest.param(
+    (2, 2), 1, 0, 2, _line, ttnn.Topology.Linear, True, id="qb2_2x2sp1tp0nl2_line_is_fsdp1"
+)
 _2x4sp0tp1nl1_line_is_fsdp1 = pytest.param(
     (2, 4), 0, 1, 1, _line, ttnn.Topology.Linear, True, id="2x4sp0tp1nl1_line_is_fsdp1"
 )
@@ -124,7 +128,7 @@ LTX_DISTILLED_MESH_PARAMS_DL = [
     _with_dynamic_load(_2x2sp0tp1nl2_line_is_fsdp1, False),
     # QuietBox 2 (2x p300c, native 2x2 mesh): L1_SMALL for the vocoder conv taps + trace region.
     _with_dynamic_load(
-        _override_base_device_params(_2x2sp0tp1nl2_line_is_fsdp1, _line_trace, id="qb2_2x2sp0tp1nl2_line_is_fsdp1"),
+        _override_base_device_params(_2x2sp1tp0nl2_line_is_fsdp1, _line_trace),
         False,
     ),
     _with_dynamic_load(_2x4sp0tp1nl1_line_is_fsdp1, True),
