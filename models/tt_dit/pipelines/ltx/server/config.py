@@ -50,16 +50,38 @@ MAX_PROMPT_CHARS = 8000
 #: (width, height) per aspect for each resolution tier. Every canvas is a multiple of 64 (stage 1
 #: runs at half resolution and its latent must stay a multiple of the VAE's 32x spatial factor).
 TIERS: dict[str, dict[str, tuple[int, int]]] = {
-    "540p": {"16:9": (960, 576), "9:16": (576, 960), "1:1": (768, 768), "4:3": (832, 640), "3:4": (640, 832)},
-    "720p": {"16:9": (1280, 704), "9:16": (704, 1280), "1:1": (960, 960), "4:3": (1088, 832), "3:4": (832, 1088)},
-    "1080p": {
-        "16:9": (1920, 1088),
-        "9:16": (1088, 1920),
-        "1:1": (1408, 1408),
-        "4:3": (1664, 1280),
-        "3:4": (1280, 1664),
+    "540p": {
+        "3:2": (896, 576),
+        "2:3": (576, 896),
+        "16:9": (960, 576),
+        "9:16": (576, 960),
+        "1:1": (768, 768),
+        "4:3": (832, 640),
+        "3:4": (640, 832),
     },
+    "720p": {
+        "3:2": (1088, 704),
+        "2:3": (704, 1088),
+        "16:9": (1280, 704),
+        "9:16": (704, 1280),
+        "1:1": (960, 960),
+        "4:3": (1088, 832),
+        "3:4": (832, 1088),
+    },
+    # Upstream's default canvas (ltx_pipelines.distilled: stage 1 at 768x512, output 2x) is 1536x1024.
+    "1024p": {
+        "3:2": (1536, 1024),
+        "2:3": (1024, 1536),
+        "16:9": (1792, 1024),
+        "9:16": (1024, 1792),
+        "1:1": (1280, 1280),
+        "4:3": (1408, 1024),
+        "3:4": (1024, 1408),
+    },
+    "1080p": {"16:9": (1920, 1088), "9:16": (1088, 1920)},
 }
+#: Upstream's default output canvas aspect (1536x1024).
+DEFAULT_ASPECT = "3:2"
 
 DEFAULT_WARMUP_PROMPT = (
     "A slow cinematic tracking shot through a quiet morning market: wooden stalls stacked with fruit, steam "
@@ -156,7 +178,7 @@ class ServerConfig:
             "audio": {"sample_rate": AUDIO_SAMPLE_RATE, "channels": 2, "codec": "aac"},
             "tiers": {t: {a: {"width": w, "height": h} for a, (w, h) in TIERS[t].items()} for t in self.tiers},
             "default_tier": self.default_tier,
-            "default_aspect_ratio": "16:9",
+            "default_aspect_ratio": DEFAULT_ASPECT,
             "frames": {
                 "grid": "8n+1",
                 "default": self.default_frames,

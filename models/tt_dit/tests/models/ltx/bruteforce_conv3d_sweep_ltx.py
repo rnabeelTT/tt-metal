@@ -274,6 +274,20 @@ def test_bruteforce_sweep_ltx_portrait_ups_enc(
 # LTX-2.5 720p (1280x704) / 121f conv VAE decode on a QuietBox 2 (2x2, h=tp axis 0, w=sp axis 1). None of these
 # per-chip shards had a _BLOCKINGS entry, so every decoder conv took the channel fallback and the warm decode ran
 # 13.9 s. Same layout as the 544p list: padded per-device input dims (exact shard + 2), _BLOCKINGS key, logical H/W.
+# Same decoder at upstream's default canvas, 1536x1024 / 121f (latent 16x32x48, per chip 16x24).
+_SWEEP_LAYERS_LTX25_QB2_1536_121F_HALO = [
+    ("s4_res", 128, 128, 123, 130, 194, (123, 128, 192), (256, 384)),
+    ("s4_out", 128, 48, 123, 130, 194, (123, 128, 192), (256, 384)),
+    ("s3_res", 256, 256, 123, 66, 98, (123, 64, 96), (128, 192)),
+    ("s3_chg", 256, 512, 123, 66, 98, (123, 64, 96), (128, 192)),
+    ("s2_res", 512, 512, 63, 66, 98, (63, 64, 96), (128, 192)),
+    ("s1_res", 512, 512, 33, 34, 50, (33, 32, 48), (64, 96)),
+    ("s1_up", 512, 4096, 33, 34, 50, (33, 32, 48), (64, 96)),
+    ("s0_res", 1024, 1024, 18, 18, 26, (18, 16, 24), (32, 48)),
+    ("s0_up", 1024, 4096, 18, 18, 26, (18, 16, 24), (32, 48)),
+    ("s0_conv_in", 128, 1024, 18, 18, 26, (18, 16, 24), (32, 48)),
+]
+
 _SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO = [
     # (name,      C_in, C_out, T,   H,   W,  key,            logical_hw)
     ("s4_res", 128, 128, 123, 90, 162, (123, 88, 160), (176, 320)),
@@ -297,7 +311,9 @@ _SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO = [
 @pytest.mark.parametrize("mesh_device", [(2, 2)], indirect=True)
 @pytest.mark.parametrize(
     "layer_name, C_in, C_out, T, H, W, key, logical_hw",
-    _SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO,
+    _SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO
+    if os.environ.get("QB2_SWEEP_CANVAS") != "1536"
+    else _SWEEP_LAYERS_LTX25_QB2_1536_121F_HALO,
     ids=[l[0] for l in _SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO],
 )
 def test_bruteforce_sweep_ltx25_qb2_720p_121f_halo(

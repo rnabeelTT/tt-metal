@@ -34,6 +34,7 @@ from .config import (
     AUTO_MAX_SECONDS,
     AUTO_MIN_SECONDS,
     CANVAS_MULTIPLE,
+    DEFAULT_ASPECT,
     DEFAULT_SEED,
     FPS,
     MAX_PROMPT_CHARS,
@@ -95,8 +96,8 @@ class GenerationRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=MAX_PROMPT_CHARS)
     model: str | None = None
     mode: Literal["t2va", "i2va", "kf2va"] | None = None
-    resolution: Literal["540p", "720p", "1080p"] | None = None
-    aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "3:4"] | None = None
+    resolution: Literal["540p", "720p", "1024p", "1080p"] | None = None
+    aspect_ratio: Literal["3:2", "2:3", "16:9", "9:16", "1:1", "4:3", "3:4"] | None = None
     width: int | None = Field(None, ge=256, le=2048)
     height: int | None = Field(None, ge=256, le=2048)
     num_frames: int | None = Field(None, ge=9, le=1024)
@@ -166,7 +167,10 @@ def normalize(req: GenerationRequest, cfg: ServerConfig) -> NormalizedRequest:
         tier = req.resolution or cfg.default_tier
         if tier not in cfg.tiers:
             raise ValueError(f"resolution {tier} is not served by profile {cfg.profile} (serves {cfg.tiers})")
-        width, height = TIERS[tier][req.aspect_ratio or "16:9"]
+        aspect = req.aspect_ratio or DEFAULT_ASPECT
+        if aspect not in TIERS[tier]:
+            raise ValueError(f"{tier} is served at {sorted(TIERS[tier])}, not {aspect}")
+        width, height = TIERS[tier][aspect]
 
     if req.num_frames is not None:
         num_frames = snap_frames(req.num_frames)
@@ -423,7 +427,7 @@ class LTXEngine:
                 if self._trace_sig is None:
                     self._trace_sig = (req.width, req.height, req.num_frames)  # the first warm shape is traced
                 self._generate(req, Job(req=req))
-            if rec.get("decoder") == "diffvae" and rec.get("traced"):
+            if getattr(self.pipeline, "_diffusion_decoder", False) and rec.get("traced"):
                 # The DiffVAE keeps its neighborhood-attention plans (index tables, masks) on device after
                 # the first decode, so every later DiT reload lands above them -- not where the boot-time
                 # capture placed it. Re-capture once with the plans resident; placement is stable after.

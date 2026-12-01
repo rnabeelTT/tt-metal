@@ -183,23 +183,53 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
 
     def _instantiate_modules(self, extra_variants, *, audio_only: bool = False) -> None:
         super()._instantiate_modules(extra_variants, audio_only=audio_only)
+        # Both decoders are kept: the DiffVAE (upstream's recipe) decodes what fits its memory budget on
+        # this mesh, the conv decoder (per shape, see _ensure_shape) the rest. _vae_decoder_nf tracks the conv one.
+        self._conv_vae_decoder = self.vae_decoder
+        self._diffvae = None
         if audio_only or not self._diffusion_decoder:
             return
         options = self._diffvae_options or DiffVAEOptions()
-        self.vae_decoder = DiffVAEDecoder(
+        self._diffvae = self.vae_decoder = DiffVAEDecoder(
             diffvae_config(self._ltx25_diffvae_path),
             mesh_device=self.mesh_device,
             ccl_manager=self.vae_ccl_manager,
             options=options,
         )
-        # The DiffVAE is not rebuilt per frame count (see ``_ensure_vae_decoder_frames``).
-        self._vae_decoder_nf = None
         logger.info(f"VAE config: DiffVAE diffusion decoder {options}")
+        if self._init_num_frames and self._init_height and self._init_width:
+            # Construction-time warmup decodes the create-time shape; pick its decoder now.
+            self._select_decoder(self._init_num_frames, self._init_height, self._init_width)
 
     def _ensure_vae_decoder_frames(self, num_frames: int) -> None:
         if self._diffusion_decoder:
             return
         super()._ensure_vae_decoder_frames(num_frames)
+        self._conv_vae_decoder = self.vae_decoder
+
+    def _select_decoder(self, num_frames: int, height: int, width: int) -> None:
+        """DiffVAE (upstream's decoder) when the clip fits its budget on this mesh, else the conv decoder.
+
+        ``LTX25_DIFFVAE_MAX_VOLUME`` is width*height*frames; the default is the largest volume validated on a
+        QuietBox 2 (1280x704x121). Above it the DiffVAE's stage 5 does not fit beside the decode activations.
+        """
+        if self._diffvae is None:
+            return
+        budget = int(os.environ.get("LTX25_DIFFVAE_MAX_VOLUME", str(1280 * 704 * 121)))
+        use_diff = width * height * num_frames <= budget
+        if use_diff == self._diffusion_decoder and self.vae_decoder is (
+            self._diffvae if use_diff else self._conv_vae_decoder
+        ):
+            return
+        outgoing = self.vae_decoder
+        if outgoing is not None and outgoing.is_loaded():
+            outgoing.deallocate_weights()
+        self._diffusion_decoder = use_diff
+        self.vae_decoder = self._diffvae if use_diff else self._conv_vae_decoder
+        self._register_coresident_exclusions()
+        logger.info(
+            f"LTX-2.5: decoding {width}x{height}x{num_frames} with the {'DiffVAE' if use_diff else 'conv'} decoder"
+        )
 
     def _ensure_shape(self, num_frames: int, height: int, width: int) -> None:
         """Serve a canvas/length other than the create-time one.
@@ -207,25 +237,29 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
         The latent upsampler and the conv decoder pin their GroupNorm3D and conv shapes at construction.
         Each shape keeps its own pair: the outgoing pair is evicted (its weights stay in host RAM under
         TT_DIT_HOST_OFFLOAD, or in the disk cache) and stashed, and a returning shape gets its pair back.
+        The DiffVAE is shape-agnostic and is never stashed.
         """
         key = (num_frames, height, width)
         cur = (self._init_num_frames, self._init_height, self._init_width)
         if key == cur:
             return
         bank = self.__dict__.setdefault("_shape_bank", {})
-        for module in (self.upsampler, None if self._diffusion_decoder else self.vae_decoder):
+        for module in (self.upsampler, self._conv_vae_decoder):
             if module is not None and module.is_loaded():
                 module.deallocate_weights()
-        bank[cur] = (self.upsampler, self._upsampler_nf, self.vae_decoder, self._vae_decoder_nf)
+        bank[cur] = (self.upsampler, self._upsampler_nf, self._conv_vae_decoder, self._vae_decoder_nf)
         self._init_num_frames, self._init_height, self._init_width = key
         if key in bank:
-            self.upsampler, self._upsampler_nf, self.vae_decoder, self._vae_decoder_nf = bank.pop(key)
+            self.upsampler, self._upsampler_nf, self._conv_vae_decoder, self._vae_decoder_nf = bank.pop(key)
         else:
             self.upsampler = self._new_upsampler(num_frames)
             self._upsampler_nf = num_frames
-            if not self._diffusion_decoder:
-                self._vae_decoder_nf = None  # forces the rebuild at the new canvas
-                super()._ensure_vae_decoder_frames(num_frames)
+            diffusion, self._diffusion_decoder = self._diffusion_decoder, False
+            self.vae_decoder, self._vae_decoder_nf = self._conv_vae_decoder, None  # forces the rebuild here
+            LTXDistilledPipeline._ensure_vae_decoder_frames(self, num_frames)
+            self._conv_vae_decoder = self.vae_decoder
+            self._diffusion_decoder = diffusion
+        self.vae_decoder = self._diffvae if self._diffusion_decoder else self._conv_vae_decoder
         self._register_coresident_exclusions()
         logger.info(f"LTX-2.5: serving shape {key} (was {cur}); {len(bank)} other shape(s) stashed")
 
@@ -281,6 +315,7 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
         write nothing. A lazy capture at gen time would upload inside the capture and be refused."""
         nf, h, w = self.__dict__.setdefault("_home_shape", (self._init_num_frames, self._init_height, self._init_width))
         self._ensure_shape(nf, h, w)
+        self._select_decoder(nf, h, w)
         self.reset_traces()
         self.warmup_buffers(num_frames=nf, height=h, width=w)
 
@@ -289,6 +324,7 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
         # their tracers do not self-warm before a capture, so any other length decodes audio eager.
         home = self.__dict__.setdefault("_home_shape", (self._init_num_frames, self._init_height, self._init_width))
         self._ensure_shape(num_frames, height, width)
+        self._select_decoder(num_frames, height, width)
         mel_d, voc = self.tt_mel_decoder, self.tt_vocoder_with_bwe
         away = (num_frames, height, width) != home and mel_d is not None and voc is not None
         saved = (mel_d.use_trace, voc.use_trace, voc.use_trace_bwe) if away else None
@@ -308,6 +344,11 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
         if decoder.requires_exclusive_residency:
             for module in self._video_decode_evictable():
                 module.deallocate_weights()
+        elif self.dynamic_load:
+            # A sharded stage 5 can sit beside the DiT at 720p but not at 1536x1024 and up. Under dynamic
+            # load the DiT is paged out before the next gen anyway, so dropping it here costs nothing.
+            for state in self.transformer_states:
+                state.model.deallocate_weights()
         if decoder.is_loaded():
             return
         path = self._ltx25_diffvae_path
@@ -323,6 +364,9 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
             get_torch_state_dict=lambda: decoder.torch_state_from_checkpoint(path),
         )
         logger.info("Loaded TTNN DiffVAE decoder")
+        from ...utils.memory_log import log_dram
+
+        log_dram(self.mesh_device, "after DiffVAE prepare")
 
     @classmethod
     def create_pipeline(

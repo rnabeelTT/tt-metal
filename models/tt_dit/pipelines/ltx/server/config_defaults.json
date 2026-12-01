@@ -20,18 +20,20 @@
       "precision": "bf16 DiT, HiFi2; 8+3 steps",
       "tiers": [
         "540p",
-        "720p"
+        "720p",
+        "1024p"
       ],
-      "default_tier": "720p",
+      "default_tier": "1024p",
       "default_frames": 121,
       "max_frames": {
         "540p": 241,
-        "720p": 121
+        "720p": 121,
+        "1024p": 121
       },
       "warm_shapes": [
         {
-          "width": 1280,
-          "height": 704,
+          "width": 1536,
+          "height": 1024,
           "num_frames": 121
         }
       ],
@@ -55,18 +57,20 @@
       "precision": "bf8 DiT linears, LoFi; 6+1 steps",
       "tiers": [
         "540p",
-        "720p"
+        "720p",
+        "1024p"
       ],
-      "default_tier": "720p",
+      "default_tier": "1024p",
       "default_frames": 121,
       "max_frames": {
         "540p": 241,
-        "720p": 121
+        "720p": 121,
+        "1024p": 121
       },
       "warm_shapes": [
         {
-          "width": 1280,
-          "height": 704,
+          "width": 1536,
+          "height": 1024,
           "num_frames": 121
         }
       ],
