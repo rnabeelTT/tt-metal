@@ -89,6 +89,9 @@ Tensor load_tensor_flatbuffer(const std::string& file_name, tt::tt_metal::distri
     // Mmap the file to read tensor data lazily.
     void* mmap_addr = mmap(nullptr, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
     TT_FATAL(mmap_addr != MAP_FAILED, "Failed to mmap file \"{}\": {}", file_name, strerror(errno));
+    // Keep the mapping on 4K pages: the device pins this range for DMA, and pinning a PMD-mapped
+    // file folio (large page-cache folios on a freshly written file) livelocks in __split_huge_pmd.
+    madvise(mmap_addr, file_size, MADV_NOHUGEPAGE);
 
     std::shared_ptr<void> mmap_ptr(mmap_addr, [file_size](void* addr) { munmap(addr, file_size); });
     MemoryPin memory_pin(mmap_ptr);

@@ -122,6 +122,11 @@ _ring_trace = {**ring_params_8k_req_exact_devices, "trace_region_size": 500_000_
 
 LTX_DISTILLED_MESH_PARAMS_DL = [
     _with_dynamic_load(_2x2sp0tp1nl2_line_is_fsdp1, False),
+    # QuietBox 2 (2x p300c, native 2x2 mesh): L1_SMALL for the vocoder conv taps + trace region.
+    _with_dynamic_load(
+        _override_base_device_params(_2x2sp0tp1nl2_line_is_fsdp1, _line_trace, id="qb2_2x2sp0tp1nl2_line_is_fsdp1"),
+        False,
+    ),
     _with_dynamic_load(_2x4sp0tp1nl1_line_is_fsdp1, True),
     # BH on 2x4 (production loudbox): L1_SMALL scratch for the vocoder conv taps + trace region for the traced
     # decode -- the same device params the I2V and audio lists already give this id, so the distilled e2e runs
