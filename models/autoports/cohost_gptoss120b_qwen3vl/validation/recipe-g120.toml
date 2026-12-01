@@ -1,0 +1,17 @@
+extends = "/home/raahem/tt-deep-research/recipe.toml"
+description = "scratch (cohost-g120): gpt-oss-120b on :18000 (solo package or the cohost group)"
+[models.gpt-oss]
+kind = "chat"
+bundle = "jashansinghTT/gpt-oss-120b-blackhole-fast"
+model = "openai/gpt-oss-120b"
+url = "http://localhost:18000/v1"
+sampling = { temperature = 1.0, top_k = 20, top_p = 1.0 }
+reasoning = "reasoning_effort"
+vision = false
+[models.qwen3vl_embed]
+url = "http://localhost:18005/v1"
+[models.reranker]
+url = "http://localhost:18004/v1"
+[roles]
+llm = "gpt-oss"
+decide = "gpt-oss"

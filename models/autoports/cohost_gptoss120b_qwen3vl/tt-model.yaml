@@ -1,0 +1,118 @@
+schema: '5.1'
+repo: raahemnabeel/cohost-gptoss-120b-qwen3vl
+name: cohost-gptoss-120b-qwen3vl
+weights:
+  repo: openai/gpt-oss-120b
+  revision: b5c939de8f754692c1647ca79fbf85e8c1e70f8a
+  ignore_patterns: ['original/*', 'metal/*']
+auxiliary_weights:
+- repo: Qwen/Qwen3-VL-Embedding-8B
+  revision: 2c4565515e0f265c6511776e7193b22c0968ddc7
+- repo: Qwen/Qwen3-VL-Reranker-8B
+  revision: b212dc8c91a8164aef1ea2de9c1a867611e75c04
+kind: cohost
+arch: blackhole
+runtime:
+  # jashansinghTT/gpt-oss-120b-blackhole-fast (tt-metal ee5703cefab + overlays 42f539e33e0c, vLLM 2bbd2a6d9, plugin 30e9b8ea)
+  base_image: tt-model/gpt-oss-120b-fast:42f539e33e0c
+  tt_cohost:
+    repo: https://github.com/jashansinghTT/tt-cohost
+    ref: 4c114bf7429e2a90388d06132a8e52e42ef32571
+  packages:
+  - qwen-vl-utils==0.0.14
+  # qwen_vl_utils imports torchvision; the base has torch 2.11.0+cpu and no torchvision
+  - "torchvision @ https://download.pytorch.org/whl/cpu/torchvision-0.26.0%2Bcpu-cp310-cp310-manylinux_2_28_x86_64.whl"
+  - av==16.0.1   # 18.x needs Python 3.11; the base is 3.10 (video only, never served here)
+  code:
+  # staged by stage_code.sh (Qwen3-VL model code from tt-model/qwen3-vl-embedding-8b:03461ae75cdb + cohost_qwen3vl)
+  - root: /home/raahem/cohost-g120-build/code
+    paths:
+    - models/autoports/qwen_qwen3_vl_reranker_8b
+    - models/autoports/qwen_qwen3_vl_embedding_8b
+    - models/ttt_compat
+    - models/tt_dit
+    - models/common/tt_ccl.py
+    - models/common/tensor_utils.py
+    - cohost_qwen3vl
+  members:
+  # gpt-oss-120b exactly as the base image's entrypoint.prepare() serves its p150x4 profile
+  - name: gptoss
+    kind: vllm
+    model: /hf/hub/models--openai--gpt-oss-120b/snapshots/b5c939de8f754692c1647ca79fbf85e8c1e70f8a
+    port_offset: 0
+    args:
+    - --served-model-name
+    - openai/gpt-oss-120b
+    - --max-model-len
+    - '131072'
+    - --max-num-seqs
+    - '32'
+    - --block-size
+    - '64'
+    - --max-num-batched-tokens
+    - '8192'
+    - --enable-prefix-caching
+    - --enable-chunked-prefill
+    - --async-scheduling
+    - --disable-log-stats
+    - --enable-auto-tool-choice
+    - --tool-call-parser
+    - openai
+    - --structured-outputs-config
+    - '{"reasoning_parser": "openai_gptoss", "enable_in_reasoning": false}'
+    - --additional-config
+    - '{"tt": {"sample_on_device_mode": "all", "trace_region_size": 750000000, "chunked_prefill_decode_steps": 8, "fabric_config": "FABRIC_1D_RING"}}'
+    env:
+      HF_MODEL: /hf/hub/models--openai--gpt-oss-120b/snapshots/b5c939de8f754692c1647ca79fbf85e8c1e70f8a
+      VLLM_HARMONY_FINAL_RESERVE_TOKENS: '0'
+  - name: embed
+    kind: app
+    app: cohost_qwen3vl.member:embed
+    model: Qwen/Qwen3-VL-Embedding-8B
+    port_offset: 5
+  - name: rerank
+    kind: app
+    app: cohost_qwen3vl.member:rerank
+    model: Qwen/Qwen3-VL-Reranker-8B
+    port_offset: 4
+  tt_config:
+    fabric_config: FABRIC_1D_RING
+    trace_region_size: 1200000000
+serve:
+  port: 8000
+serve_profiles:
+- name: p300x2
+  hardware: p300x2
+  # gpt-oss's model code takes MESH_DEVICE P150x4 (the same (1, 4) line as P300x2); its card measured it on a QuietBox 2
+  mesh_device: P150x4
+  description: gpt-oss-120b + Qwen3-VL-Embedding-8B + Qwen3-VL-Reranker-8B (text inputs) on all four chips of a QuietBox 2.
+  env:
+    # process-wide: the plugin and gpt-oss's modules read these at import, before any member's env applies
+    GPT_OSS_MODEL_SIZE: 120b
+    GPT_OSS_20B_EXPERT_GEOMETRY: baseline
+    GPT_OSS_20B_SNAPSHOT: /hf/hub/models--openai--gpt-oss-120b/snapshots/b5c939de8f754692c1647ca79fbf85e8c1e70f8a
+    GPT_OSS_20B_FULL_MODEL_TENSOR_CACHE: /cache/p150x4/model/full
+    GPT_OSS_20B_TENSOR_CACHE: /cache/p150x4/model/decoder
+    GPT_OSS_20B_CHUNK_WARMUP: '8192'
+    GPT_OSS_20B_SLIDING_RING: '1'
+    GPT_OSS_20B_PREFIX_CACHING: '1'
+    GPT_OSS_20B_FUSED_B1: '1'
+    GPT_OSS_20B_KV_POOL_BLOCKS: '4640'
+    TT_METAL_VISIBLE_DEVICES: 0,1,2,3
+    TT_VISIBLE_DEVICES: 0,1,2,3
+    EXTRA_MODELS_DIR: /opt/gpt-oss-120b/vllm_models
+    TT_VLLM_BUILTIN_MODELS: '0'
+    TT_METAL_SHM_TRACKING_DISABLED: '1'
+    TORCHDYNAMO_DISABLE: '1'
+    VLLM_RPC_TIMEOUT: '900000'
+    HF_HUB_OFFLINE: '1'
+    TRANSFORMERS_OFFLINE: '1'
+    QWEN3VL_COHOST_VISION: '0'
+default_profile: p300x2
+verify:
+- "import tt_cohost, cohost_qwen3vl.member, qwen_vl_utils, av; from models.autoports.qwen_qwen3_vl_embedding_8b.inputs import EmbedFormatter; from models.autoports.qwen_qwen3_vl_reranker_8b.tt.inputs import PairFormatter; from cohost_qwen3vl import split, engine"
+- "from models.autoports.openai_gpt_oss_20b.tt.generator_vllm import TTGptOssForCausalLM; assert TTGptOssForCausalLM"
+card:
+  description: TBD
+  performance: TBD (not yet measured)
+  limitations: TBD (not yet validated)
