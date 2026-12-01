@@ -41,13 +41,13 @@ runtime:
     - --served-model-name
     - thinkingmachines/Inkling-2-Mini
     - --max-model-len
-    - '262144'
+    - '1048576'
     - --max-num-seqs
-    - '32'
+    - '16'
     - --block-size
     - '64'
     - --additional-config
-    - '{"tt": {"trace_mode": "all", "sample_on_device_mode": "decode_only", "trace_region_size": 1207959552, "l1_small_size": 24576, "worker_l1_size": 1395712, "fabric_config": "FABRIC_1D"}}'
+    - '{"tt": {"trace_mode": "all", "sample_on_device_mode": "decode_only", "trace_region_size": 1207959552, "l1_small_size": 24576, "worker_l1_size": 1461248, "fabric_config": "FABRIC_1D"}}'
     - --enable-auto-tool-choice
     - --tool-call-parser
     - inkling
@@ -61,7 +61,7 @@ runtime:
       HF_MODEL: thinkingmachines/Inkling-2-Mini
       VLLM_ENGINE_READY_TIMEOUT_S: '7200'
       PYTHONPATH: /opt/tt-metal/cohost_inkling_front:/opt/tt-metal   # the frontend's rpc shim (cohost_inkling_front/)
-    kv_tokens: 655360
+    kv_tokens: 1146304
   - name: embed
     kind: app
     app: cohost_qwen3vl.member:embed
@@ -76,7 +76,7 @@ runtime:
     fabric_config: FABRIC_1D
     trace_region_size: 1207959552   # Inkling's 128 MiB + 1 GiB for the Qwen3-VL text traces (T <= 4096)
     l1_small_size: 24576
-    worker_l1_size: 1395712         # Inkling's kernel-config ring (I2M_RING_KB); the whole mesh is opened with it
+    worker_l1_size: 1461248         # the default ring: Inkling's +64 KB ring (I2M_RING_KB_TP2) would take 64 KB of CB space from the 8B programs
 serve:
   port: 8000
 serve_profiles:
@@ -91,10 +91,11 @@ serve_profiles:
     I2M_KV_DT: bf16
     I2M_PREFILL_CHUNK: '2048'
     I2M_PREFILL_PAD: '256'
+    I2M_RING_KB_TP2: '0'           # with worker_l1_size 1461248 (see tt_config)
     I2M_WCACHE: /weight-cache/wcache_inkling2_mini
     I2M_SPEC: '3'
     I2M_SPEC_MAX_LEN: '65536'
-    I2M_KV_POOL_TOKENS: '655360'
+    I2M_KV_POOL_TOKENS: '1146304'
     QWEN3VL_COHOST_VISION: '1'
   description: 'Default. Inkling-2-Mini + Qwen3-VL-Embedding-8B + Qwen3-VL-Reranker-8B on all four chips, with both 8B
     vision towers (one image per input to the embedder and reranker). Inkling: 32 sequences sharing a 655,360-token KV pool,

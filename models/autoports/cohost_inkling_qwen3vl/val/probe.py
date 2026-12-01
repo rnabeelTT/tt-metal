@@ -176,6 +176,13 @@ def main():
         res["embed_text"], res["embed_images"] = embed_text(E), embed_images(E)
         res["rerank_text"], res["rerank_pages"] = rerank_text(R), rerank_pages(R)
         res["llm_again"] = [llm(L, p) for p in PROMPTS]
+        # the busy run's control: the same 8 prompts at once with the 8B members idle (Inkling's greedy output depends
+        # on its decode width, so a batch of 8 is compared with a batch of 8)
+        conc = [None] * len(PROMPTS)
+        th = [threading.Thread(target=lambda i=i: conc.__setitem__(i, llm(L, PROMPTS[i]))) for i in range(len(PROMPTS))]
+        [x.start() for x in th]
+        [x.join() for x in th]
+        res["llm_conc"] = conc
         busy = {"llm": [None] * len(PROMPTS), "embed_text": [], "embed_images": [], "rerank_text": [],
                 "rerank_pages": []}
         stop = threading.Event()
