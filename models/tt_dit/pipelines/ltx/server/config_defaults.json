@@ -1,0 +1,29 @@
+{
+  "by_mesh": {
+    "2x2": "p300x2",
+    "1x2": "p300",
+    "1x1": "p150"
+  },
+  "profiles": {
+    "p300x2": {
+      "mesh": "2x2",
+      "sp_axis": 1,
+      "tp_axis": 0,
+      "num_links": 2,
+      "topology": "linear",
+      "is_fsdp": true,
+      "dynamic_load": false,
+      "traced": false,
+      "l1_small_size": 32768,
+      "trace_region_size": 0,
+      "decoder": "conv",
+      "precision": "bf16",
+      "tiers": ["540p", "720p"],
+      "default_tier": "720p",
+      "default_frames": 121,
+      "max_frames": {"540p": 241, "720p": 121},
+      "warm_shapes": [{"width": 1280, "height": 704, "num_frames": 121}],
+      "env": {}
+    }
+  }
+}

@@ -1,0 +1,76 @@
+# LTX-2.5 (Lightricks/LTX-2.5, distilled) text/image -> video + audio on Tenstorrent Blackhole —
+# CONTAINER (v5.1) package, kind tt-dit-server. Brought up on a QuietBox 2 (2x p300c = 4 chips),
+# tt-metal branch raahem/ltx-2.5.
+#   tt-model package --container models/tt_dit/pipelines/ltx/server/tt-model.yaml --out ~/tt-model-builds
+schema: "5.1"
+repo: raahemnabeel/ltx-2.5-blackhole
+name: ltx-2.5
+kind: tt-dit-server
+arch: blackhole
+
+weights:
+  repo: Lightricks/LTX-2.5
+  revision: 69ecadd4932572caf956135d41cbcdbd697aa442
+  # Exactly the files the distilled pipeline opens (~72 GB of the ~200 GB repo); matches
+  # config.WEIGHT_ALLOW_PATTERNS so a mounted cache satisfies the offline lookup.
+  allow_patterns:
+    - "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors"
+    - "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors"
+    - "vae/ltx-2.5-video-vae-bf16.safetensors"
+    - "vae/ltx-2.5-video-vae-conv-bf16.safetensors"
+    - "vae/ltx-2.5-audio-vae-bf16.safetensors"
+    - "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+
+source:
+  tt_metal: /home/raahem/FORK-tt-metal
+  code:
+    - models/common/utility_functions.py
+    - models/tt_dit
+  ubuntu: "22.04"
+  python: "3.12"
+
+runtime:
+  app: models.tt_dit.pipelines.ltx.server.app:app
+  mesh_shape_env: LTX_MESH_SHAPE
+  packages:
+    - "fastapi>=0.115,<1"
+    - "uvicorn[standard]>=0.30"
+    - "pydantic>=2.9,<3"
+    - "pillow>=10"
+    - "numpy>=1.24.4,<2"
+    - "safetensors"
+    - "huggingface_hub"
+    - "transformers==5.12.1"
+    - "tokenizers==0.22.2"
+    - "sentencepiece"
+    - "av==17.0.1"
+    - "diffusers==0.38.0"
+    - "imageio-ffmpeg>=0.5"
+    - "loguru"
+    - "pyyaml"
+
+serve:
+  port: 8000
+  env:
+    HF_REVISION: "69ecadd4932572caf956135d41cbcdbd697aa442"
+    HF_HUB_OFFLINE: "1"
+    LTX_MAX_QUEUE: "4"
+    LTX_WARMUP: "1"
+    LTX_OUT_KEEP: "32"
+    TT_METAL_OPERATION_TIMEOUT_SECONDS: "600.0"
+  args: ["--timeout-keep-alive", "75"]
+
+serve_profiles:
+  - name: p300x2
+    description: QuietBox 2 (two p300 boards, four chips as a 2x2 mesh).
+    hardware: p300x2
+    mesh_device: QB2
+default_profile: p300x2
+
+verify:
+  - "import models.tt_dit.pipelines.ltx.pipeline_ltx25_distilled as p; assert p.LTX25DistilledPipeline"
+  - "import models.tt_dit.encoders.gemma4.encoder_pair, models.tt_dit.models.vae.vae_ltx, models.tt_dit.models.audio_vae.audio_decoder_ltx, models.tt_dit.models.upsampler.latent_upsampler_ltx"
+  - "import models.tt_dit.models.vae.diffvae_ltx"
+  - "import json; from pathlib import Path; r = json.loads(Path('/opt/tt-metal/models/tt_dit/pipelines/ltx/server/config_defaults.json').read_text()); assert 'p300x2' in r['profiles']"
+  - "import av; assert av.__version__ == '17.0.1', av.__version__"
+  - "import numpy; assert numpy.__version__.startswith('1.'), numpy.__version__"

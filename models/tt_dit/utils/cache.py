@@ -188,6 +188,15 @@ def load_model(
     if cache_dir is None:
         assert get_torch_state_dict is not None
 
+        if tt_model.has_host_copy():
+            # TT_DIT_HOST_OFFLOAD: an evicted module comes back from its host copy.
+            with walltime.timed("weight_load", f"{model_name}/{subfolder}", cached=True, detail="host offload"):
+                tt_model.load_from_host()
+            if post_load_hook is not None:
+                post_load_hook(tt_model)
+            ttnn.distributed_context_barrier()
+            return
+
         logger.info(
             "Loading transformer weights from PyTorch state dict. "
             "To use caching, set the TT_DIT_CACHE_DIR environment variable."
@@ -196,6 +205,13 @@ def load_model(
             tt_model.load_torch_state_dict(get_torch_state_dict())
         if post_load_hook is not None:
             post_load_hook(tt_model)
+        if _host_offload_enabled():
+            # Place the weights where every later host reload puts them, as a disk-cache miss does
+            # (see _place_like_a_cache_hit): traces captured now must replay after a reload.
+            tt_model.deallocate_weights()
+            tt_model.load_from_host()
+            if post_load_hook is not None:
+                post_load_hook(tt_model)
         ttnn.distributed_context_barrier()
         return
 
@@ -240,6 +256,10 @@ def load_model(
         logger.info(f"Writing cache to '{cache_dir}'.")
         _publish_cache(tt_model, cache_dir, key)
         _place_like_a_cache_hit(tt_model, cache_dir, key, post_load_hook)
+
+
+def _host_offload_enabled() -> bool:
+    return os.environ.get("TT_DIT_HOST_OFFLOAD", "") == "1"
 
 
 def _place_like_a_cache_hit(

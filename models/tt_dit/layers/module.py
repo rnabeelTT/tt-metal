@@ -20,6 +20,9 @@ import ttnn
 # re-reading and deserializing the tensorbin cache. Opt-in: only the LTX fast worker, which evicts
 # the 22B DiT each gen, sets it; default off leaves every other model's load path byte-for-byte.
 _HOST_WEIGHT_CACHE = os.environ.get("TT_DIT_HOST_WEIGHT_CACHE", "") == "1"
+# With no disk cache, keep an evicted parameter's weights in host RAM (copied off the device at its
+# first eviction) so a dynamic-load reload re-pushes them instead of re-converting the checkpoint.
+_HOST_OFFLOAD = os.environ.get("TT_DIT_HOST_OFFLOAD", "") == "1"
 
 from ..utils import tensor
 from ..utils.progress import Watchdog as _Watchdog
@@ -255,6 +258,24 @@ class Module(ABC):
         finally:
             if watchdog is not None:
                 watchdog.__exit__()
+
+    def has_host_copy(self) -> bool:
+        """True when every device parameter has a host copy to reload from (see TT_DIT_HOST_OFFLOAD)."""
+        return all(c.has_host_copy() for _, c in self.named_children()) and all(
+            p.on_host or p._host_data is not None for _, p in self.named_parameters()  # noqa: SLF001
+        )
+
+    def load_from_host(self) -> None:
+        """Re-push every parameter's retained host copy to the device."""
+        self.evict_coresident_exclusions()
+        for _, child in self.named_children():
+            child.load_from_host()
+        for _, parameter in self.named_parameters():
+            if not parameter.on_host and parameter._data is None:  # noqa: SLF001
+                parameter.data = ttnn.to_device(
+                    parameter._host_data, parameter.device, memory_config=parameter.memory_config  # noqa: SLF001
+                )
+        self._is_loaded = True
 
     def deallocate_weights(self) -> None:
         """Deallocate all parameter weights from device memory recursively."""
@@ -496,6 +517,8 @@ class Parameter:
     def deallocate(self) -> None:
         """Deallocate the parameter's device memory."""
         if self._data is not None:
+            if _HOST_OFFLOAD and self._host_data is None and not self.on_host:
+                self._host_data = ttnn.from_device(self._data)
             ttnn.deallocate(self._data)
             self._data = None
 

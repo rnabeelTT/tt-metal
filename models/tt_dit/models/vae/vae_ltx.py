@@ -1145,9 +1145,10 @@ class LTXVideoDecoder(Module):
         if output_type == "yuv":
             # fast_device_to_host_yuv assembles mesh axis 0 as H and axis 1 as W; any other layout
             # silently transposes the shard blocks (a 2x2 mesh with sp_axis=0 decodes quadrant-swapped).
-            assert (
-                self.mesh_device.shape[0] == 1 or self.parallel_config.height_parallel.mesh_axis == 0
-            ), "YUV export needs height on mesh axis 0 (use sp_axis=1, tp_axis=0)"
+            hp, wp = self.parallel_config.height_parallel, self.parallel_config.width_parallel
+            assert (hp.factor == 1 or hp.mesh_axis == 0) and (
+                wp.factor == 1 or wp.mesh_axis == 1
+            ), "YUV export needs height on mesh axis 0 and width on axis 1 (use sp_axis=1, tp_axis=0)"
             # On-device YUV 4:2:0 + fast d2h -> ffmpeg yuv420p planar uint8
             h_out, w_out = logical_h * q, logical_w * r
             planar = fast_device_to_host_yuv(

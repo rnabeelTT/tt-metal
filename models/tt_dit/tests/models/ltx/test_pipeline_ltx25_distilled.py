@@ -61,6 +61,9 @@ def test_pipeline_ltx25_distilled(
     say (the runner's production configuration by default); without it the conv decoder runs.
     """
     skip_if_unsupported_num_links(mesh_device, num_links)
+    # LTX_DYNAMIC_LOAD=0/1 overrides the param (e.g. page the encoder out on a 4-chip QuietBox 2).
+    if os.environ.get("LTX_DYNAMIC_LOAD") in ("0", "1"):
+        dynamic_load = os.environ["LTX_DYNAMIC_LOAD"] == "1"
 
     parent_mesh = mesh_device
     mesh_shape = tuple(parent_mesh.shape)
