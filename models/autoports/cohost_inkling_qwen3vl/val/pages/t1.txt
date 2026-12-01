@@ -1,0 +1,50 @@
+     AMD, the AMD Arrow logo, AMD Athlon, AMD Opteron, AMD Phenom, AMD Sempron, AMD Turion, FirePro, CrossFire, Radeon, Geode, SeaMicro and
+combinations thereof are trademarks of Advanced Micro Devices, Inc. Microsoft, Windows, Xbox360 and Xbox One are registered trademarks of Microsoft Corporation in the
+United States and/or other jurisdictions. PlayStation is a registered trademark of Sony Computer Entertainment, Inc. Wii and Wii U are registered trademarks of Nintendo of
+America, Inc. ARM is a registered trademark of ARM Limited (or its subsidiaries).
+
+      Other names are for informational purposes only and are used to identify companies and products and may be trademarks of their respective owners.
+
+Web Site Access to Our SEC Filings and Corporate Governance Documents
+      On the Investor Relations pages of our Web site, http://ir.amd.com, we post links to our filings with the SEC, our Principles of Corporate Governance, our Code of Ethics
+for our executive officers and all other senior finance executives, our Worldwide Standards of Business Conduct, which applies to our Board of Directors and all of our
+employees, and the charters of the Audit and Finance, Compensation and Leadership Resources, Nominating and Corporate Governance and Innovation and Technology
+committees of our Board of Directors. Our filings with the SEC are posted as soon as reasonably practical after they are electronically filed with, or furnished to, the SEC. You
+can also obtain copies of these documents by writing to us at: Corporate Secretary, AMD, 7171 Southwest Parkway, M/S B100.2, Austin, Texas 78735, or emailing us at:
+Corporate.Secretary@amd.com. All of these documents and filings are available free of charge.
+
+      If we make substantive amendments to our Code of Ethics or grant any waiver, including any implicit waiver, to our principal executive officer, principal financial officer,
+principal accounting officer, controller or persons performing similar functions, we intend to disclose the nature of such amendment or waiver on our Web site.
+
+      The information contained on our Web site is not incorporated by reference in, or considered to be a part of, this report.
+
+Our Industry
+     We are a global semiconductor company. Semiconductors are components used in a variety of electronic products and systems. An integrated circuit (IC) is a
+semiconductor device that consists of many interconnected transistors on a single chip. Since the invention of the transistor in 1948, improvements in IC process and design
+technologies have led to the development of smaller, more complex and more reliable ICs at a lower cost-per-function.
+Computing and Graphics
+The x86 Microprocessor and Chipset Markets
+      Central Processing Unit (CPU). A microprocessor is an IC that serves as the CPU of a computer. It generally consists of hundreds of millions or billions of transistors
+that process data and control other devices in the system, acting as the “brain” of the computer. The performance of a microprocessor is a critical factor impacting the
+performance of computing and entertainment platforms, such as desktop PCs, notebooks, tablets and workstations. The principal elements used to measure CPU performance
+are work-per-cycle (or how many instructions are executed per cycle), clock speed (representing the rate at which a CPU’s internal logic operates, measured in units of
+gigahertz, or billions of cycles per second) and power consumption. Other factors impacting microprocessor performance include the number and type of cores in a
+microprocessor, the bit rating of the microprocessor, memory size and data access speed.
+
+      Developments in IC design and manufacturing process technologies have resulted in significant advances in microprocessor performance. As businesses and consumers
+require greater performance from their computer systems due to the growth of digital data and increasingly sophisticated software applications, semiconductor companies are
+designing and developing multi-core microprocessors, where multiple processor cores are placed on a single die or in a single processor. Multi-core microprocessors offer
+enhanced overall system performance and efficiency because computing tasks can be spread across two or more processing cores, each of which can execute a task at full
+speed. Multi-core microprocessors can increase performance of a computer system without greatly increasing the total amount of power consumed and the total amount of heat
+emitted. Businesses and consumers also require computer systems with improved power management technology, which helps them to reduce the power consumption of their
+computer systems, enable smaller and more portable form factors, and lower total cost of ownership.
+
+      Accelerated Processing Unit (APU) and System-on-Chip (SoC).           Consumers increasingly demand computing devices with improved end-user experience, system
+performance and energy efficiency. Consumers also continue to demand thinner and lighter mobile devices, with better performance and longer battery life. We believe that a
+computing architecture that optimizes the use of its components can provide these improvements.
+
+      An APU is a processing unit that integrates a CPU and a GPU onto one chip (or one piece of silicon), along with, in some cases, other special-purpose components. This
+integration enhances system performance by “offloading” selected tasks
+
+                                                                                         3
+

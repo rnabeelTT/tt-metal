@@ -1,0 +1,106 @@
+schema: '5.1'
+repo: raahemnabeel/cohost-inkling-2-mini-qwen3vl
+name: cohost-inkling-2-mini-qwen3vl
+weights:
+  repo: thinkingmachines/Inkling-2-Mini
+  revision: ed40e7da625f594fc9c4990f5f66be24873c22d7
+auxiliary_weights:
+- repo: Qwen/Qwen3-VL-Embedding-8B
+  revision: 2c4565515e0f265c6511776e7193b22c0968ddc7
+- repo: Qwen/Qwen3-VL-Reranker-8B
+  revision: b212dc8c91a8164aef1ea2de9c1a867611e75c04
+kind: cohost
+arch: blackhole
+runtime:
+  # the published Inkling-2-Mini package image (raahemnabeel/inkling-2-mini @ d881182d): its tt-metal, vLLM 0.26 and plugin
+  base_image: tt-model/inkling-2-mini:6342b70a70a6
+  tt_cohost:
+    repo: https://github.com/jashansinghTT/tt-cohost
+    ref: 4c114bf7429e2a90388d06132a8e52e42ef32571
+  packages:
+  - qwen-vl-utils==0.0.14
+  - av==18.1.0
+  code:
+  # staged by ./stage.sh ~/cohost-ink-stage/code (the Qwen3-VL code, its v0.82 shims and the co-host adapter)
+  - root: ~/cohost-ink-stage/code
+    paths:
+    - models/autoports/qwen_qwen3_vl_reranker_8b
+    - models/autoports/qwen_qwen3_vl_embedding_8b
+    - models/ttt_compat
+    - models/tt_dit
+    - models/common/tt_ccl.py
+    - models/common/tensor_utils.py
+    - cohost_qwen3vl
+    - cohost_inkling_front
+  members:
+  - name: inkling
+    kind: vllm
+    model: /hf/hub/models--thinkingmachines--Inkling-2-Mini/snapshots/ed40e7da625f594fc9c4990f5f66be24873c22d7
+    port_offset: 0
+    args:
+    - --served-model-name
+    - thinkingmachines/Inkling-2-Mini
+    - --max-model-len
+    - '262144'
+    - --max-num-seqs
+    - '32'
+    - --block-size
+    - '64'
+    - --additional-config
+    - '{"tt": {"trace_mode": "all", "sample_on_device_mode": "decode_only", "trace_region_size": 1207959552, "l1_small_size": 24576, "worker_l1_size": 1395712, "fabric_config": "FABRIC_1D"}}'
+    - --enable-auto-tool-choice
+    - --tool-call-parser
+    - inkling
+    - --reasoning_parser
+    - inkling
+    - --trust-remote-code
+    - --hf-config-path
+    - /opt/tt-metal/models/autoports/thinkingmachines_inkling_2_mini/hf_config
+    env:
+      ARCH_NAME: blackhole
+      HF_MODEL: thinkingmachines/Inkling-2-Mini
+      VLLM_ENGINE_READY_TIMEOUT_S: '7200'
+      PYTHONPATH: /opt/tt-metal/cohost_inkling_front:/opt/tt-metal   # the frontend's rpc shim (cohost_inkling_front/)
+    kv_tokens: 655360
+  - name: embed
+    kind: app
+    app: cohost_qwen3vl.member:embed
+    model: Qwen/Qwen3-VL-Embedding-8B
+    port_offset: 5
+  - name: rerank
+    kind: app
+    app: cohost_qwen3vl.member:rerank
+    model: Qwen/Qwen3-VL-Reranker-8B
+    port_offset: 4
+  tt_config:
+    fabric_config: FABRIC_1D
+    trace_region_size: 1207959552   # Inkling's 128 MiB + 1 GiB for the Qwen3-VL text traces (T <= 4096)
+    l1_small_size: 24576
+    worker_l1_size: 1395712         # Inkling's kernel-config ring (I2M_RING_KB); the whole mesh is opened with it
+serve:
+  port: 8000
+serve_profiles:
+- name: vision
+  hardware: p300x2
+  mesh_device: P300x2
+  env:
+    # Inkling's settings are read when its modules import, so they are process-wide (the 8B members read none of them)
+    TT_METAL_LOGGER_LEVEL: Error
+    TT_MESH_PASS_THROUGH_THREAD_POOL: '1'
+    I2M_EXPERT_DT: bfp8
+    I2M_KV_DT: bf16
+    I2M_PREFILL_CHUNK: '2048'
+    I2M_PREFILL_PAD: '256'
+    I2M_WCACHE: /weight-cache/wcache_inkling2_mini
+    I2M_SPEC: '3'
+    I2M_SPEC_MAX_LEN: '65536'
+    I2M_KV_POOL_TOKENS: '655360'
+    QWEN3VL_COHOST_VISION: '1'
+  description: 'Default. Inkling-2-Mini + Qwen3-VL-Embedding-8B + Qwen3-VL-Reranker-8B on all four chips, with both 8B
+    vision towers (one image per input to the embedder and reranker). Inkling: 32 sequences sharing a 655,360-token KV pool,
+    up to 262,144 tokens per request.'
+default_profile: vision
+verify:
+- import tt_cohost, cohost_qwen3vl.member, qwen_vl_utils, av; from models.autoports.qwen_qwen3_vl_embedding_8b.inputs import EmbedFormatter; from models.autoports.qwen_qwen3_vl_reranker_8b.tt.inputs import PairFormatter; from models.autoports.qwen_qwen3_vl_reranker_8b.tt.vision_tower import VisionTower; from models.autoports.qwen_qwen3_vl_reranker_8b.tt.vision.model import DropInVisionTransformer; from cohost_qwen3vl import split, engine
+- from models.autoports.thinkingmachines_inkling_2_mini.tt.generator_vllm import Inkling2ForCausalLM
+- 'import os, subprocess, sys; subprocess.run([sys.executable, "-c", "import tt_cohost.rpc as r; assert r.send.__module__ == \"sitecustomize\", r.send.__module__"], env={**os.environ, "PYTHONPATH": "/opt/tt-metal/cohost_inkling_front:/opt/tt-metal"}, check=True)'
