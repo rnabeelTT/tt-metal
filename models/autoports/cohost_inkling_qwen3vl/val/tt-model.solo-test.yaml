@@ -1,0 +1,78 @@
+schema: '5.1'
+repo: raahemnabeel/cohost-inkling-solo-test
+name: cohost-inkling-solo-test
+weights:
+  repo: thinkingmachines/Inkling-2-Mini
+  revision: ed40e7da625f594fc9c4990f5f66be24873c22d7
+auxiliary_weights: []
+kind: cohost
+arch: blackhole
+runtime:
+  base_image: tt-model/inkling-2-mini:6342b70a70a6
+  tt_cohost:
+    repo: https://github.com/jashansinghTT/tt-cohost
+    ref: 4c114bf7429e2a90388d06132a8e52e42ef32571
+  packages: []
+  code:
+  - root: ~/cohost-ink-stage/code
+    paths:
+    - cohost_inkling_front
+  members:
+  - name: inkling
+    kind: vllm
+    model: /hf/hub/models--thinkingmachines--Inkling-2-Mini/snapshots/ed40e7da625f594fc9c4990f5f66be24873c22d7
+    port_offset: 0
+    args:
+    - --served-model-name
+    - thinkingmachines/Inkling-2-Mini
+    - --max-model-len
+    - '1048576'
+    - --max-num-seqs
+    - '16'
+    - --block-size
+    - '64'
+    - --additional-config
+    - '{"tt": {"trace_mode": "all", "sample_on_device_mode": "decode_only", "trace_region_size": 1207959552, "l1_small_size": 24576, "worker_l1_size": 1461248, "fabric_config": "FABRIC_1D"}}'
+    - --enable-auto-tool-choice
+    - --tool-call-parser
+    - inkling
+    - --reasoning_parser
+    - inkling
+    - --trust-remote-code
+    - --hf-config-path
+    - /opt/tt-metal/models/autoports/thinkingmachines_inkling_2_mini/hf_config
+    env:
+      ARCH_NAME: blackhole
+      HF_MODEL: thinkingmachines/Inkling-2-Mini
+      VLLM_ENGINE_READY_TIMEOUT_S: '7200'
+      PYTHONPATH: /opt/tt-metal/cohost_inkling_front:/opt/tt-metal
+    kv_tokens: 1146304
+  tt_config:
+    fabric_config: FABRIC_1D
+    trace_region_size: 1207959552
+    l1_small_size: 24576
+    worker_l1_size: 1461248
+serve:
+  port: 8000
+serve_profiles:
+- name: vision
+  hardware: p300x2
+  mesh_device: P300x2
+  env:
+    TT_METAL_LOGGER_LEVEL: Error
+    TT_MESH_PASS_THROUGH_THREAD_POOL: '1'
+    I2M_EXPERT_DT: bfp8
+    I2M_KV_DT: bf16
+    I2M_PREFILL_CHUNK: '2048'
+    I2M_PREFILL_PAD: '256'
+    I2M_RING_KB_TP2: '0'
+    I2M_WCACHE: /weight-cache/wcache_inkling2_mini
+    I2M_SPEC: '3'
+    I2M_SPEC_MAX_LEN: '65536'
+    I2M_KV_POOL_TOKENS: '1146304'
+  description: 'test only: Inkling alone with the group settings'
+default_profile: vision
+verify:
+- from models.autoports.thinkingmachines_inkling_2_mini.tt.generator_vllm import Inkling2ForCausalLM
+- 'import os, subprocess, sys; subprocess.run([sys.executable, "-c", "import tt_cohost.rpc as r; assert r.send.__module__ == \"sitecustomize\", r.send.__module__"], env={**os.environ, "PYTHONPATH": "/opt/tt-metal/cohost_inkling_front:/opt/tt-metal"},
+  check=True)'

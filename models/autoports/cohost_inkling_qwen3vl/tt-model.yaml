@@ -98,10 +98,95 @@ serve_profiles:
     I2M_KV_POOL_TOKENS: '1146304'
     QWEN3VL_COHOST_VISION: '1'
   description: 'Default. Inkling-2-Mini + Qwen3-VL-Embedding-8B + Qwen3-VL-Reranker-8B on all four chips, with both 8B
-    vision towers (one image per input to the embedder and reranker). Inkling: 32 sequences sharing a 655,360-token KV pool,
-    up to 262,144 tokens per request.'
+    vision towers (one image per input to the embedder and reranker). Inkling: 16 sequences sharing a 1,146,304-token KV pool
+    (the DRAM left after all three models, minus 0.5 GiB per chip), up to 1,048,576 tokens per request.'
 default_profile: vision
 verify:
 - import tt_cohost, cohost_qwen3vl.member, qwen_vl_utils, av; from models.autoports.qwen_qwen3_vl_embedding_8b.inputs import EmbedFormatter; from models.autoports.qwen_qwen3_vl_reranker_8b.tt.inputs import PairFormatter; from models.autoports.qwen_qwen3_vl_reranker_8b.tt.vision_tower import VisionTower; from models.autoports.qwen_qwen3_vl_reranker_8b.tt.vision.model import DropInVisionTransformer; from cohost_qwen3vl import split, engine
 - from models.autoports.thinkingmachines_inkling_2_mini.tt.generator_vllm import Inkling2ForCausalLM
 - 'import os, subprocess, sys; subprocess.run([sys.executable, "-c", "import tt_cohost.rpc as r; assert r.send.__module__ == \"sitecustomize\", r.send.__module__"], env={**os.environ, "PYTHONPATH": "/opt/tt-metal/cohost_inkling_front:/opt/tt-metal"}, check=True)'
+card:
+  attribution: Serves [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) by Thinking
+    Machines, [Qwen/Qwen3-VL-Embedding-8B](https://huggingface.co/Qwen/Qwen3-VL-Embedding-8B) and [Qwen/Qwen3-VL-Reranker-8B](https://huggingface.co/Qwen/Qwen3-VL-Reranker-8B)
+    by the Qwen team, with unmodified checkpoints (converted to lower precision on load). See the original model cards for
+    training and evaluation details.
+  description: 'A deep-research serving stack on one QuietBox 2: Inkling-2-Mini (chat, reasoning, tool calls, images, up to
+    1,048,576 tokens of context) with Qwen3-VL-Embedding-8B (retrieval embeddings) and Qwen3-VL-Reranker-8B (relevance
+    scores), served at the same time from one process on all four Blackhole chips, each on its own endpoint. Inkling runs the
+    code of its own package ([raahemnabeel/inkling-2-mini](https://huggingface.co/raahemnabeel/inkling-2-mini), same image
+    layers) with group settings (16 sequences, default kernel-config ring). The two 8B models share one Qwen3-VL text tower whose
+    weights are sharded by chip: chips 0-1 hold the embedder, chips 2-3 the reranker. The models take turns on the chips.
+    Endpoints, from the serve port: Inkling on +0 (OpenAI chat and completions), the reranker on +4 (`/v1/rerank`,
+    `/v1/score`), the embedder on +5 (`/v1/embeddings`, 4096-d), the co-host status on +6.'
+  intended_use: Retrieval-augmented and deep-research agents that need a long-context reasoning model, an embedder and a
+    reranker at once on one box.
+  prerequisites: "- **tt-model with `kind: cohost`** (tenstorrent/tt-model-manager `main`, from PR #214).\n- Docker.\n- A QuietBox 2 (two p300 boards) with all four chips free.\n- Disk for the weights: Inkling-2-Mini plus the two 8B checkpoints, plus about 105 GB for Inkling's device-layout weight cache and about 34 GB for the chip-sharded 8B cache, written on the first start."
+  quickstart: "```bash\ntt-model pull raahemnabeel/cohost-inkling-2-mini-qwen3vl --with-weights\ntt-model serve raahemnabeel/cohost-inkling-2-mini-qwen3vl\ncurl -s localhost:20000/v1/chat/completions -H 'Content-Type: application/json' \\\n  -d '{\"model\": \"thinkingmachines/Inkling-2-Mini\", \"messages\": [{\"role\": \"user\", \"content\": \"Hello\"}]}'\ncurl -s localhost:20005/v1/embeddings -H 'Content-Type: application/json' -d '{\"model\": \"Qwen/Qwen3-VL-Embedding-8B\", \"input\": [\"hello\"]}'\ncurl -s localhost:20004/v1/rerank -H 'Content-Type: application/json' -d '{\"model\": \"Qwen/Qwen3-VL-Reranker-8B\", \"query\": \"chip\", \"documents\": [\"Blackhole\", \"a cat\"]}'\ncurl -s localhost:20006/   # co-host status\n```"
+  performance: 'Measured on one QuietBox 2 (4x Blackhole p300c), 2026-12-01, profile `vision`, all three members loaded, warm.
+
+
+    | Inkling-2-Mini | this group, others idle | this group, embedder + reranker busy | Inkling package alone (p300x2) |
+
+    | --- | ---: | ---: | ---: |
+
+    | 1 user, real text, temperature 1 (math / code / chat, 256 tokens) | 150.8 tok/s (172 / 158 / 122) | 9.6 tok/s | 171.9 tok/s |
+
+    | 1 user, real text, greedy | 163.3 tok/s | | 171.3 tok/s |
+
+    | 1 user, 128 in / 128 out (random tokens, greedy) | 136.0 tok/s, TTFT 144 ms | 8.2 tok/s | 116.7 tok/s, TTFT 142 ms |
+
+    | 8 users, 128 / 128 | 392 tok/s total, TTFT 369 ms | 43 tok/s total | 393 tok/s total |
+
+    | 32 users, 128 / 128 | 517 tok/s total (16 at a time), TTFT 3.6 s | 70 tok/s total | 646 tok/s total (32 at a time) |
+
+    | 1 user, 1,024 / 256 | 230 tok/s, TTFT 276 ms | | 149 tok/s, TTFT 241 ms |
+
+    | 1 user, 1,040,000-token prompt | TTFT 601 s | (embedder and reranker busy the whole time) | |
+
+
+    "Busy" means the embedder and reranker each run text and page-image requests back to back the whole time; the models
+    take turns on the chips, so Inkling decodes only between 8B passes. Inkling alone in this runtime with the same settings
+    decodes at 147 tok/s (temperature 1), so the gap to its own package comes from the group settings and the co-host runtime,
+    not from the neighbours.
+
+
+    | Embedder / reranker | value |
+
+    | --- | ---: |
+
+    | Embed one page image: 40x40 / 612x792 / 1920x1080 / 4000x5000 px | 0.11 / 0.15 / 0.59 / 0.77 s |
+
+    | Rerank one image query against 3 documents, same sizes | 0.27 / 0.61 / 1.58 / 1.77 s |
+
+
+    | | value |
+
+    | --- | ---: |
+
+    | DRAM per chip after boot | 30.21 of 30.71 GiB (Qwen3-VL pair with both vision towers 8.55, Inkling weights and state 12.64, Inkling KV pool 8.75, warm-up and traces 0.27; trace region 1.125 GiB reserved besides) |
+
+    | L1 held per core | 227.1 KiB |
+
+    | Ready time, warm caches | 3 min 51 s |'
+  limitations: '- **Validated on hardware (2026-12-01), profile `vision`:** embeddings and rerank scores identical with Inkling
+    idle and busy, before and after load; against the single-model packages, text embeddings cosine 0.9994 (min 0.9990), page-image
+    embeddings cosine 0.989 (min 0.984; every page nearest its own reference), rerank scores within 0.034; the reranker ranks the
+    source page first 8/8 (as alone). Inkling greedy output identical for 8 concurrent requests with the 8B models idle and busy,
+    and after load. Images from 40x40 to 4000x5000 px served; two-image inputs get HTTP 400; 0 programs compiled after trace capture;
+    a 1,040,000-token request served with the 8B models busy; clean stop in about 5 s. Not run: evals, the 60-minute soak, the
+    clean-host check.
+
+    - **Known issue:** the first single-request greedy run after heavy mixed load (Inkling at 8-32 users while the 8B models are busy)
+    can differ from the earlier runs late in the answer (6 of 8 prompts, after 50-120 tokens, still coherent); the next run matches
+    again. Not seen with Inkling alone in this runtime, nor with 8 concurrent requests.
+
+    - The models take turns on the chips: a long Inkling prefill delays embedding and rerank requests (a 1M-token prompt held them
+    for 10 minutes), and busy 8B models slow Inkling decode to under 10 tok/s.
+
+    - Inkling serves at most 16 sequences at once (its package: 32) with a 1,146,304-token shared KV pool, so one request reaches
+    1,048,576 tokens; speculative decoding up to 65,536 tokens of context, as in its package.
+
+    - The embedder and reranker run one program on every chip (precision `p0_bfp8_hifi2`); pairs are capped at 8,192 tokens; one
+    image per input (page images, photos up to 1,800 visual tokens); image sets and videos get HTTP 400.
+
+    - Each model keeps its own license: Inkling-2-Mini (see its card), Qwen3-VL-Embedding/Reranker Apache-2.0.'
