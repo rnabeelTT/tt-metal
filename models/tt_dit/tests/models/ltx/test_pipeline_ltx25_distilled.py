@@ -64,6 +64,8 @@ def test_pipeline_ltx25_distilled(
     # LTX_DYNAMIC_LOAD=0/1 overrides the param (e.g. page the encoder out on a 4-chip QuietBox 2).
     if os.environ.get("LTX_DYNAMIC_LOAD") in ("0", "1"):
         dynamic_load = os.environ["LTX_DYNAMIC_LOAD"] == "1"
+    if os.environ.get("LTX_IS_FSDP") in ("0", "1"):
+        is_fsdp = os.environ["LTX_IS_FSDP"] == "1"
 
     parent_mesh = mesh_device
     mesh_shape = tuple(parent_mesh.shape)

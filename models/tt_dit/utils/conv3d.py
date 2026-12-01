@@ -149,6 +149,18 @@ def compute_encoder_dims(height, width, h_factor, w_factor, encoder_t_chunk_size
 # Each production (mesh, resolution, temporal-mode, layer) combination gets its own entry.
 # Blockings are (C_in_block, C_out_block, T_out_block, H_out_block, W_out_block).
 _BLOCKINGS = {
+    # === LTX-2.5 conv VAE decode, 1280x704 / 121f on a QuietBox 2 (2x2, h=tp axis 0, w=sp axis 1), 11x10 grid,
+    # halo mode — swept 2026-12-01 (bruteforce_conv3d_sweep_ltx.py::*qb2_720p*). Was the channel fallback (13.9 s decode).
+    (2, 2, 128, 1024, (3, 3, 3), 18, 11, 20): (64, 256, 1, 4, 8),  # 371us, 4.8x vs fallback, pcc 1.00000
+    (2, 2, 1024, 4096, (3, 3, 3), 18, 11, 20): (128, 64, 6, 4, 8),  # 13159us, 19.9x vs fallback, pcc 0.99999
+    (2, 2, 1024, 1024, (3, 3, 3), 18, 11, 20): (128, 64, 6, 4, 8),  # 4683us, 19.5x vs fallback, pcc 0.99998
+    (2, 2, 512, 512, (3, 3, 3), 33, 22, 40): (64, 256, 1, 8, 4),  # 4856us, 27.4x vs fallback, pcc 1.00000
+    (2, 2, 512, 4096, (3, 3, 3), 33, 22, 40): (64, 256, 1, 8, 4),  # 51214us, 21.5x vs fallback, pcc 0.99999
+    (2, 2, 512, 512, (3, 3, 3), 63, 44, 80): (64, 256, 2, 4, 4),  # 32682us, 31.8x vs fallback, pcc 0.99998
+    (2, 2, 256, 512, (3, 3, 3), 123, 44, 80): (64, 256, 1, 8, 4),  # 31683us, 2.4x vs fallback, pcc 0.99993
+    (2, 2, 256, 256, (3, 3, 3), 123, 44, 80): (64, 256, 2, 2, 8),  # 14399us, 9.6x vs fallback, pcc 0.99999
+    (2, 2, 128, 48, (3, 3, 3), 123, 88, 160): (128, 64, 6, 2, 16),  # 8797us, 3.2x vs fallback, pcc 1.00000
+    (2, 2, 128, 128, (3, 3, 3), 123, 88, 160): (64, 128, 5, 8, 8),  # 16521us, 3.3x vs fallback, pcc 0.99990
     # === LTX-2.3 22B, 1920x1088, 153 frames @ 25 fps (latent T=20) — swept 2026-08-19
     # NOTE: that sweep ran H/W two smaller than production (input/output dim mixup, since fixed);
     # winners are valid at the true shapes but timings are approximate — re-sweep to confirm.
@@ -574,7 +586,13 @@ _BLOCKINGS = {
     (4, 8, 1024, 1024, (3, 3, 3), 18, 10, 4): (128, 64, 6, 4, 4),  # ups_post_res — 1064us was 16593 (15.6x)
     (4, 8, 1024, 1024, (3, 3, 3), 18, 5, 2): (128, 64, 6, 4, 2),  # ups_pre_res — untimed copy
     (4, 8, 1024, 4096, (1, 3, 3), 16, 5, 2): (256, 64, 1, 4, 2),  # ups_ups — 1150us was 5033 (4.4x)
-    (4, 8, 1024, 128, (3, 3, 3), 18, 10, 4): (128, 64, 6, 8, 4),  # ups_final — 168us was 1647 (9.8x); 161us winner has no prefetch shard
+    (4, 8, 1024, 128, (3, 3, 3), 18, 10, 4): (
+        128,
+        64,
+        6,
+        8,
+        4,
+    ),  # ups_final — 168us was 1647 (9.8x); 161us winner has no prefetch shard
     (4, 8, 128, 1024, (3, 3, 3), 18, 5, 2): (128, 128, 1, 4, 2),  # ups_initial — 110us was 190 (1.7x)
     (4, 8, 64, 128, (3, 3, 3), 3, 68, 18): (64, 128, 1, 2, 16),  # enc_conv_in — 36us was 52 (1.4x)
     (4, 8, 128, 64, (3, 3, 3), 3, 68, 18): (128, 64, 1, 2, 16),  # enc_down — 37us was 54 (1.5x)
