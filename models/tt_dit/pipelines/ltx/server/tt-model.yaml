@@ -47,6 +47,7 @@ runtime:
     - "diffusers==0.38.0"
     - "imageio-ffmpeg>=0.5"
     - "loguru"
+    - "einops==0.6.1"
     - "pyyaml"
 
 serve:
