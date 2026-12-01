@@ -3,7 +3,7 @@
 # tt-metal branch raahem/ltx-2.5.
 #   tt-model package --container models/tt_dit/pipelines/ltx/server/tt-model.yaml --out ~/tt-model-builds
 schema: "5.1"
-repo: raahemnabeel/ltx-2.5-blackhole
+repo: raahemnabeel/ltx-2.5
 name: ltx-2.5
 kind: tt-dit-server
 arch: blackhole
@@ -98,3 +98,69 @@ card:
     prompt or a prompt plus conditioning images.
   out_of_scope_use: >
     The non-distilled (Pro) checkpoint, IC-LoRAs, the temporal upscaler and video-to-video are not included.
+  prerequisites: |
+    - 1 GB hugepages mounted at `/dev/hugepages-1G`
+    - About 75 GB of disk for the weights (six files of the `Lightricks/LTX-2.5` repo, which is gated: accept its licence on the Hub and log in with `hf auth login` first)
+    - About 90 GB of host RAM: weights that are paged off the chips between stages are kept in RAM, not on disk
+  quickstart: |
+    ### Try it
+    ```bash
+    curl -s localhost:20000/v1/health
+    ID=$(curl -s localhost:20000/v1/videos/generations -H 'Content-Type: application/json' \
+      -d '{"prompt":"A red fox trotting through fresh snow at dawn, its breath steaming, soft crunching footsteps and distant birdsong","seed":7}' \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+    until [ "$(curl -s localhost:20000/v1/videos/generations/$ID | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')" = completed ]; do sleep 2; done
+    curl -s localhost:20000/v1/videos/generations/$ID/download -o fox.mp4
+    ```
+    Image-to-video: add `"image": "<base64 PNG/JPEG>"` (the first frame), or `"image_prompts": [{"image": "...", "position": "first"|"last"|<frame>, "strength": 1.0}]`
+    for a last frame or interior keyframes. For the ~2.5x faster bf8 profile: `tt-model serve raahemnabeel/ltx-2.5 --profile p300x2-fast`.
+  usage: |
+    `POST /v1/videos/generations` returns **202** and a job; poll `GET /v1/videos/generations/{id}` until `status` is
+    `completed`, then fetch the mp4 from `GET /v1/videos/generations/{id}/download`. `DELETE` on the job cancels it
+    while queued. `GET /v1/capabilities` lists the canvases and limits; `GET /v1/health` reports readiness.
+
+    | field | meaning | default |
+    | --- | --- | --- |
+    | `prompt` | text prompt (describe the sound too: audio is generated with the video) | required |
+    | `resolution` + `aspect_ratio` | `540p` / `720p` and `16:9`, `9:16`, `1:1`, `4:3`, `3:4` | `720p`, `16:9` (1280x704) |
+    | `width`, `height` | explicit canvas, multiples of 64, within the 720p pixel budget | |
+    | `num_frames` or `duration_seconds` | clip length at 24 fps, snapped up to 8n+1 frames | 121 (5 s) |
+    | `seed` | reproducible output: same request + seed on the same profile gives the same file | random |
+    | `image` / `image_prompts` | conditioning frames (first, last, or a frame index) with a `strength` | none |
+
+    Video is h264 at 24 fps; audio is 48 kHz stereo AAC. Limits: 720p up to 121 frames (5 s), 540p up to 241 frames (10 s).
+  performance: |
+    Measured end to end through this package's own server on a QuietBox 2 (2x p300c), warm, 1280x704, 121 frames
+    (5 s) with audio. "request" is the HTTP job time for a new prompt.
+
+    | profile | DiT precision, steps | text-to-video | image-to-video | stage 1 / stage 2 | VAE / audio decode |
+    | --- | --- | --- | --- | --- | --- |
+    | `p300x2` (default) | bf16, HiFi2, 8+3 | 19.8-20.9 s | 22.9 s | 3.7 s / 6.1 s | 0.9 s / 0.8 s |
+    | `p300x2-fast` | bf8 linears, LoFi, 6+1 | 7.1 s | 9.0 s | 2.4 s / 2.5 s | 0.9 s / 0.8 s |
+
+    The 1280x704 x121 shape is traced and tuned (conv3d and matmul blockings swept for the 2x2 mesh). Other canvases,
+    lengths and image-conditioned requests run untraced and are slower; the first request at a new shape also compiles
+    its kernels (minutes). After such a request the server re-captures the 720p traces once (~30-40 s).
+    Boot: ~8 min the first time (kernel compile, cached afterwards), ~3.5 min later.
+
+    Quality was checked by eye on a set of prompts and by component tests: the swept VAE conv blockings match the
+    reference blocking at PCC >= 0.9999, and every output is bit-reproducible for a given seed and profile.
+    No VBench / CLIP numbers are published yet.
+  limitations: |
+    - **One request at a time.** `LTX_MAX_QUEUE` (default 4) bounds the queue; a fuller one returns 429.
+    - **Only the 720p 16:9 5 s shape is fast.** Other shapes run untraced, and alternating shapes costs a ~30-40 s
+      re-capture each time the server returns to 720p.
+    - **Distilled model only**: no CFG/negative prompt, no Pro checkpoint, no IC-LoRAs, no temporal upscaler.
+    - **Only the QuietBox 2 (p300x2) is supported.** The bf16 DiT alone is 22 GB per chip on four chips; one- and
+      two-chip boards are not served by this package.
+    - Every boot converts the checkpoint (~2 min) rather than keeping a ~70 GB converted-weight cache on disk.
+  licensing: >
+    Model weights are under the LTX-2.x Community License (free for commercial use under $10M annual revenue; see the
+    weights repo). This package only points at the weights and does not redistribute them. The TTNN port and the
+    serving code under `code/` are Apache-2.0.
+  license:
+    id: other
+    name: LTX-2.x Community License Agreement
+    link: https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x
+  pipeline_tag: image-text-to-video
+  base_model: [Lightricks/LTX-2.5]
