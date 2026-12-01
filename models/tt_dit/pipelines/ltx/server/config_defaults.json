@@ -11,7 +11,7 @@
       "tp_axis": 0,
       "num_links": 2,
       "topology": "linear",
-      "is_fsdp": true,
+      "is_fsdp": false,
       "dynamic_load": true,
       "traced": true,
       "l1_small_size": 32768,

@@ -160,7 +160,8 @@ _BLOCKINGS = {
     (2, 2, 256, 512, (3, 3, 3), 123, 44, 80): (64, 256, 1, 8, 4),  # 31683us, 2.4x vs fallback, pcc 0.99993
     (2, 2, 256, 256, (3, 3, 3), 123, 44, 80): (64, 256, 2, 2, 8),  # 14399us, 9.6x vs fallback, pcc 0.99999
     (2, 2, 128, 48, (3, 3, 3), 123, 88, 160): (128, 64, 6, 2, 16),  # 8797us, 3.2x vs fallback, pcc 1.00000
-    (2, 2, 128, 128, (3, 3, 3), 123, 88, 160): (64, 128, 5, 8, 8),  # 16521us, 3.3x vs fallback, pcc 0.99990
+    # s4_res: the 16.5 ms winner (64,128,5,8,8) needs an 89.6 KB halo prefetch shard; in-model only ~78 KB is left.
+    (2, 2, 128, 128, (3, 3, 3), 123, 88, 160): (64, 128, 6, 4, 4),  # 19210us, 2.9x vs fallback
     # === LTX-2.3 22B, 1920x1088, 153 frames @ 25 fps (latent T=20) — swept 2026-08-19
     # NOTE: that sweep ran H/W two smaller than production (input/output dim mixup, since fixed);
     # winners are valid at the true shapes but timings are approximate — re-sweep to confirm.
