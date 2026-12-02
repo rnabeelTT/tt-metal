@@ -260,6 +260,9 @@ class Gemma4TokenizerEncoderPair:
                 max_seq_len=self._sequence_length,
             )
             self._register_exclusions(self.gemma_encoder)
+            from ...layers.module import mark_offload_dedup
+
+            mark_offload_dedup(self.gemma_encoder)  # replicas verified identical (TT_DIT_DEBUG_OFFLOAD=1)
             self.tokenizer = self.assets.build_tokenizer(self._sequence_length)
 
         t0 = time.time()

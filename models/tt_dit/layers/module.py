@@ -262,7 +262,7 @@ class Module(ABC):
     def has_host_copy(self) -> bool:
         """True when every device parameter has a host copy to reload from (see TT_DIT_HOST_OFFLOAD)."""
         return all(c.has_host_copy() for _, c in self.named_children()) and all(
-            p.on_host or p._host_data is not None for _, p in self.named_parameters()  # noqa: SLF001
+            p.on_host or p._host_shards is not None for _, p in self.named_parameters()  # noqa: SLF001
         )
 
     def load_from_host(self) -> None:
@@ -272,9 +272,7 @@ class Module(ABC):
             child.load_from_host()
         for _, parameter in self.named_parameters():
             if not parameter.on_host and parameter._data is None:  # noqa: SLF001
-                parameter.data = ttnn.to_device(
-                    parameter._host_data, parameter.device, memory_config=parameter.memory_config  # noqa: SLF001
-                )
+                parameter.data = parameter._reload_from_shards()  # noqa: SLF001
         self._is_loaded = True
 
     def deallocate_weights(self) -> None:
@@ -313,6 +311,18 @@ class Module(ABC):
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         return self.forward(*args, **kwargs)
+
+
+def mark_offload_dedup(module: Module) -> None:
+    """Let TT_DIT_HOST_OFFLOAD keep one host copy per distinct shard for every parameter of ``module``.
+
+    Only for modules whose parameter layout is fully described by ``mesh_axes`` (a replica is bit-identical
+    on every device of a non-sharded axis); verified with TT_DIT_DEBUG_OFFLOAD=1.
+    """
+    for _, child in module.named_children():
+        mark_offload_dedup(child)
+    for _, parameter in module.named_parameters():
+        parameter.dedup_replicas = True
 
 
 class ModuleList(Module):
@@ -460,6 +470,10 @@ class Parameter:
         self.on_host = on_host
         self._data = None
         self._host_data = None  # host copy retained across evictions when _HOST_WEIGHT_CACHE is on
+        self._host_shards = None  # per-device host copies under TT_DIT_HOST_OFFLOAD
+        # Share one host copy among the devices a replicated parameter sits on. Opt-in per module (see
+        # mark_offload_dedup): some modules hold per-device data under a replicated layout (halo edge masks).
+        self.dedup_replicas = False
 
     def load_torch_tensor(self, torch_tensor: torch.Tensor, /) -> None:
         shape = tuple(torch_tensor.shape)
@@ -514,11 +528,40 @@ class Parameter:
         self._check_data(value)
         self._data = value
 
+    def _offload_shards(self) -> list:
+        """One host copy per distinct shard: a tensor replicated along a mesh axis holds identical data on
+        every device of that axis, and copying each replica (what ``from_device`` does) doubles the host RAM
+        of a TP-sharded, SP-replicated DiT. Replicas share one host shard object."""
+        device_shards = ttnn.get_device_tensors(self._data)
+        rows, cols = (list(self.device.shape) + [1, 1])[:2]
+        sharded_axes = sorted({a for a in self.mesh_axes if a is not None})
+        by_key: dict = {}
+        out = []
+        for index, shard in enumerate(device_shards):
+            coord = divmod(index, cols)
+            key = tuple(coord[a] for a in sharded_axes)
+            if key not in by_key:
+                by_key[key] = ttnn.from_device(shard)
+            elif os.environ.get("TT_DIT_DEBUG_OFFLOAD") == "1":
+                same = ttnn.to_torch(ttnn.from_device(shard)).equal(ttnn.to_torch(by_key[key]))
+                if not same:
+                    logger.warning(f"offload: replica {index} of {tuple(self.total_shape)} mesh_axes={self.mesh_axes} differs")
+            out.append(by_key[key])
+        return out
+
+    def _reload_from_shards(self) -> ttnn.Tensor:
+        if isinstance(self._host_shards, ttnn.Tensor):
+            return ttnn.to_device(self._host_shards, self.device, memory_config=self.memory_config)
+        host = ttnn.from_host_shards(self._host_shards, self.device.shape)
+        return ttnn.to_device(host, self.device, memory_config=self.memory_config)
+
     def deallocate(self) -> None:
         """Deallocate the parameter's device memory."""
         if self._data is not None:
-            if _HOST_OFFLOAD and self._host_data is None and not self.on_host:
-                self._host_data = ttnn.from_device(self._data)
+            if _HOST_OFFLOAD and self._host_data is None and self._host_shards is None and not self.on_host:
+                # Whole-tensor copy unless the module opted into replica sharing: it keeps the tensor's own
+                # distribution, which per-device data under a replicated layout (halo masks) relies on.
+                self._host_shards = self._offload_shards() if self.dedup_replicas else ttnn.from_device(self._data)
             ttnn.deallocate(self._data)
             self._data = None
 

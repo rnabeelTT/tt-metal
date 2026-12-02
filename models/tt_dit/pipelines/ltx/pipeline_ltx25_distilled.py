@@ -183,6 +183,12 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
 
     def _instantiate_modules(self, extra_variants, *, audio_only: bool = False) -> None:
         super()._instantiate_modules(extra_variants, audio_only=audio_only)
+        if not audio_only:
+            from ...layers.module import mark_offload_dedup
+
+            # The DiT and the text path are ~95% of the host-offload RAM and replicate cleanly (TT_DIT_DEBUG_OFFLOAD).
+            for state in self.transformer_states:
+                mark_offload_dedup(state.model)
         # Both decoders are kept: the DiffVAE (upstream's recipe) decodes what fits its memory budget on
         # this mesh, the conv decoder (per shape, see _ensure_shape) the rest. _vae_decoder_nf tracks the conv one.
         self._conv_vae_decoder = self.vae_decoder
