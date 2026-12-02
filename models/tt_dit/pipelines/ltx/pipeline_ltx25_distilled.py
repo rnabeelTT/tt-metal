@@ -270,6 +270,22 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
         self._release_shape_buffers()
         logger.info(f"LTX-2.5: serving shape {key} (was {cur}); {len(bank)} other shape(s) stashed")
 
+    def decode_latents(self, *args, **kwargs):
+        out = super().decode_latents(*args, **kwargs)
+        if self._diffusion_decoder and self.dynamic_load:
+            # The DiffVAE keeps its neighborhood-attention plans on device; next to a reloaded bf16 DiT they leave
+            # the stage-2 activations short of DRAM, so they go after every decode and are rebuilt by the next.
+            from ...layers import neighborhood_attention_plan as na_plan
+
+            na_plan._GATHER_DEVICE_PLAN_CACHE.clear()
+            na_plan._BRICKED_PLAN_CACHE.clear()
+            # Its halo-exchange ping-pong buffers (GBs at 720p) would also stay cached until a shape change.
+            self.vae_ccl_manager.release_ping_pong_buffers()
+            import gc
+
+            gc.collect()
+        return out
+
     def _release_shape_buffers(self) -> None:
         """Free the device buffers that are cached per shape and would otherwise pile up as the served
         shape changes: CCL ping-pong buffers and the DiffVAE's neighborhood-attention plans. Captured

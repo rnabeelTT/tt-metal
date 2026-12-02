@@ -2355,6 +2355,19 @@ class LTXDistilledPipeline(LTXPipeline):
                 ps = [p for _, p in m.named_parameters() if p._data is not None] if m is not None else []
                 return hex(ps[0]._data.buffer_address()) if ps else None
 
+            from ...utils.memory_log import log_dram
+
+            log_dram(self.mesh_device, "at transformer prepare")
+            pair = self.gemma_encoder_pair
+            logger.info(
+                "loaded: gemma=%s fe=%s diffvae=%s conv=%s"
+                % (
+                    getattr(getattr(pair, "gemma_encoder", None), "is_loaded", lambda: None)(),
+                    getattr(getattr(pair, "feature_extractor", None), "is_loaded", lambda: None)(),
+                    getattr(getattr(self, "_diffvae", None), "is_loaded", lambda: None)(),
+                    getattr(getattr(self, "_conv_vae_decoder", None), "is_loaded", lambda: None)(),
+                )
+            )
             logger.info(
                 "placement: dit=%s ups=%s vae=%s mel=%s voc=%s enc=%s"
                 % (
