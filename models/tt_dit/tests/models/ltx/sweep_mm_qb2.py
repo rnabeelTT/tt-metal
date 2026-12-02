@@ -17,6 +17,7 @@ import argparse
 import itertools
 import json
 import math
+import os
 import time
 
 import torch
@@ -26,7 +27,7 @@ import ttnn
 # (M, K, N, fused activation) per DiT linear, per chip. ff1 carries the fused GELU.
 SHAPES = [
     (M, K, N, act)
-    for M in (7040, 1760)
+    for M in [int(m) for m in os.environ.get("QB2_SWEEP_M", "7040,1760").split(",")]
     for (K, N, act) in (
         (4096, 6144, None),  # attn1 qkv
         (4096, 8192, "gelu"),  # ff1

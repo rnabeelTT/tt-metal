@@ -203,6 +203,22 @@ grid_12_10_configs = {
 }
 
 grid_11_10_configs = {
+    # LTX-2.5 DiT on a QuietBox 2 at upstream's default canvas, 1536x1024/121f: stage 2 M=12288, stage 1 M=3072.
+    # Same sweep and L1 cap as the 720p block below (2026-12-02).
+    (12288, 128, 2048): (12, 2, 8, (2, 2)),  # 223 us vs 295 us default
+    (12288, 4096, 128): (8, 16, 1, (4, 1)),  # 387 us vs 406 us default
+    (12288, 4096, 1024): (6, 4, 4, (2, 2)),  # 562 us vs 611 us default
+    (12288, 4096, 2048): (12, 8, 4, (2, 2)),  # 1164 us vs 1200 us default
+    (12288, 4096, 6144): (12, 4, 4, (2, 2)),  # 3068 us vs 3295 us default
+    (12288, 4096, 8192): (12, 4, 4, (2, 2)),  # 5327 us vs 5903 us default
+    (3072, 128, 2048): (10, 2, 10, (2, 2)),  # 65 us vs 104 us default
+    (3072, 2048, 2048): (10, 8, 4, (2, 2)),  # 187 us vs 268 us default
+    (3072, 4096, 128): (16, 4, 1, (4, 1)),  # 121 us vs 136 us default
+    (3072, 4096, 1024): (12, 4, 6, (2, 2)),  # 175 us vs 223 us default
+    (3072, 4096, 2048): (10, 8, 4, (2, 2)),  # 330 us vs 434 us default
+    (3072, 4096, 6144): (6, 4, 10, (2, 2)),  # 774 us vs 930 us default
+    (3072, 4096, 8192): (10, 4, 8, (2, 2)),  # 1324 us vs 1585 us default
+    (3072, 8192, 4096): (6, 4, 12, (2, 2)),  # 964 us vs 1111 us default
     # LTX-2.5 DiT on a QuietBox 2 (2x2 sp1tp0, TP=2), 720p/121f: stage 2 M=7040, stage 1 M=1760 per chip.
     # Wall-clock sweep 2026-12-01 (tests/models/ltx/sweep_mm_qb2.py), bf16 weights, HiFi2, fp32 acc; was 8x8x8.
     # Picked within ~2% of the sweep winner at <= ~800 KB of CBs: the DiT holds L1 buffers the isolated

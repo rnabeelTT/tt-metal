@@ -149,6 +149,24 @@ def compute_encoder_dims(height, width, h_factor, w_factor, encoder_t_chunk_size
 # Each production (mesh, resolution, temporal-mode, layer) combination gets its own entry.
 # Blockings are (C_in_block, C_out_block, T_out_block, H_out_block, W_out_block).
 _BLOCKINGS = {
+    # === LTX-2.5 conv VAE decode, 1536x1024 / 121f (upstream's default canvas) on a QuietBox 2 (2x2), 11x10 grid,
+    # halo mode — swept 2026-12-02 (bruteforce_conv3d_sweep_ltx.py::*qb2*, QB2_SWEEP_CANVAS=1536).
+    (2, 2, 128, 1024, (3, 3, 3), 18, 16, 24): (64, 256, 2, 2, 8),  # 505us, 5.5x vs fallback, pcc 1.00000
+    (2, 2, 1024, 1024, (3, 3, 3), 18, 16, 24): (64, 256, 1, 8, 4),  # 6745us, 23.5x vs fallback, pcc 0.99997
+    (2, 2, 1024, 4096, (3, 3, 3), 18, 16, 24): (64, 256, 1, 8, 4),  # 23669us, 19.3x vs fallback, pcc 1.00000
+    (2, 2, 512, 512, (3, 3, 3), 33, 32, 48): (64, 256, 1, 8, 4),  # 7814us, 29.9x vs fallback, pcc 1.00000
+    (2, 2, 512, 4096, (3, 3, 3), 33, 32, 48): (64, 256, 1, 2, 16),  # 81239us, 23.8x vs fallback, pcc 0.99998
+    (2, 2, 512, 512, (3, 3, 3), 63, 64, 96): (64, 256, 2, 4, 4),  # 57266us, 31.9x vs fallback, pcc 0.99997
+    (2, 2, 256, 512, (3, 3, 3), 123, 64, 96): (64, 256, 1, 8, 4),  # 55279us, 2.5x vs fallback, pcc 0.99985
+    (2, 2, 256, 256, (3, 3, 3), 123, 64, 96): (64, 256, 1, 8, 4),  # 27637us, 8.8x vs fallback, pcc 0.99998
+    (2, 2, 128, 48, (3, 3, 3), 123, 128, 192): (128, 64, 5, 4, 16),  # 14146us, 3.6x vs fallback, pcc 1.00000
+    (2, 2, 128, 128, (3, 3, 3), 123, 128, 192): (
+        64,
+        128,
+        5,
+        16,
+        2,
+    ),  # 31932us, 3.1x vs fallback, pcc 1.00000 (winner (64, 128, 5, 8, 8) 28432us exceeds the in-model halo shard)
     # === LTX-2.5 conv VAE decode, 1280x704 / 121f on a QuietBox 2 (2x2, h=tp axis 0, w=sp axis 1), 11x10 grid,
     # halo mode — swept 2026-12-01 (bruteforce_conv3d_sweep_ltx.py::*qb2_720p*). Was the channel fallback (13.9 s decode).
     (2, 2, 128, 1024, (3, 3, 3), 18, 11, 20): (64, 256, 1, 4, 8),  # 371us, 4.8x vs fallback, pcc 1.00000
