@@ -177,8 +177,10 @@ def normalize(req: GenerationRequest, cfg: ServerConfig) -> NormalizedRequest:
         num_frames = snap_frames(req.num_frames)
     elif req.duration_seconds is not None:
         num_frames = frames_for_seconds(req.duration_seconds)
-    else:
+    elif cfg.record.get("auto_duration", True):
         num_frames = None  # upstream default: the duration head predicts the length from the prompt
+    else:
+        num_frames = cfg.default_frames  # a traced profile keeps its warmed length unless asked otherwise
     max_frames = cfg.max_frames[tier]
     if num_frames is not None and num_frames > max_frames:
         raise ValueError(

@@ -93,7 +93,8 @@
         "LTX_QUALITY": "medium",
         "LTX_ENCODER_FSDP": "1"
       },
-      "default_aspect": "16:9"
+      "default_aspect": "16:9",
+      "auto_duration": false
     }
   }
 }

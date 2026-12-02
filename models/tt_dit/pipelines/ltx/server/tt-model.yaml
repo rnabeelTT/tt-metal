@@ -157,8 +157,8 @@ card:
   limitations: |
     - **One request at a time.** `LTX_MAX_QUEUE` (default 4) bounds the queue; a fuller one returns 429.
     - **The DiffVAE only fits up to 1280x704x121** on four chips; larger clips decode with the conv VAE.
-    - **The fast profile serves 540p and 720p only**, with everything resident on the chips; it is traced, so switching
-      shapes costs a ~30-40 s re-capture.
+    - **The fast profile serves 540p and 720p only**, with everything resident on the chips. It is traced at 1280x704
+      x121 and defaults to 5 s rather than the duration head; other shapes run untraced and cost a ~30 s re-capture after.
     - **Distilled model only**: no CFG/negative prompt, no Pro checkpoint, no IC-LoRAs, no temporal upscaler, and the
       duration head is capped at 5 s (10 s at 540p) rather than upstream's 20 s.
     - **Only the QuietBox 2 (p300x2) is supported.** The bf16 DiT alone is 22 GB per chip on four chips; one- and
