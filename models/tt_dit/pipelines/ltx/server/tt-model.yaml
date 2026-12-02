@@ -141,11 +141,11 @@ card:
 
     | profile | canvas, length | text-to-video | image-to-video |
     | --- | --- | --- | --- |
-    | `p300x2` (default, bf16 8+3) | 1536x1024, duration head (3.4 s) | 20-28 s | 34 s |
+    | `p300x2` (default, bf16 8+3) | 1536x1024, duration head (3.4 s) | 20.6-29 s | 34-53 s |
     | `p300x2` | 1536x1024, 5 s | 30 s | |
-    | `p300x2` | 1920x1088, 5 s | ~35 s (29.9 s compute) | |
-    | `p300x2` | 1280x704, 5 s (DiffVAE) | ~25 s | |
-    | `p300x2-fast` (bf8, 6+1, everything resident) | 1280x704, 5 s | 7.1 s | 9.0 s |
+    | `p300x2` | 1920x1088, 5 s | 36 s | |
+    | `p300x2` | 1280x704, 5 s (DiffVAE decode) | 24 s | |
+    | `p300x2-fast` (bf8 6+1, everything resident) | 1280x704, 5 s | 7.1 s | 9.0 s |
 
     Conv3d and matmul blockings are swept for the 2x2 mesh at 720p, 1536x1024 and 1080p. The first request at a new
     canvas or length compiles its kernels (about 1-3 min, cached on disk afterwards); the boot warmup pre-compiles the
