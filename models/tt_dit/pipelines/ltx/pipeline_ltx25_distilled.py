@@ -275,9 +275,18 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
         freed = sum(
             m.release_ping_pong_buffers() for m in {id(m): m for m in (self.ccl_manager, self.vae_ccl_manager)}.values()
         )
+        # The stage transition's persistent inputs are sized for one shape; the next transition reallocates.
+        self._t12_io = None
         na_plan._GATHER_DEVICE_PLAN_CACHE.clear()
         na_plan._BRICKED_PLAN_CACHE.clear()
         gc.collect()
+        # Conv ops keep their halo/sliding-window config tensors in L1_SMALL for as long as their program is
+        # cached, one set per shape; past half the pool, drop the program cache (binaries stay in the JIT cache).
+        view = ttnn.get_memory_view(self.mesh_device, ttnn.BufferType.L1_SMALL)
+        used, total = view.total_bytes_allocated_per_bank, view.total_bytes_per_bank
+        if total and used > total // 2:
+            self.mesh_device.clear_program_cache()
+            logger.info(f"LTX-2.5: L1_SMALL {used}/{total} B per bank in use; cleared the program cache")
         logger.info(f"LTX-2.5: released {freed} cached CCL buffers and the DiffVAE plan caches")
 
     def encode_prompts(self, prompts, *, use_cache: bool = True):
