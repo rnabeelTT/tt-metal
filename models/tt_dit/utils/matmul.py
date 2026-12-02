@@ -203,6 +203,19 @@ grid_12_10_configs = {
 }
 
 grid_11_10_configs = {
+    # LTX-2.5 DiT on a QuietBox 2 at 1920x1088/121f: stage 2 M=16320, stage 1 M=4080 (2026-12-02, same sweep and L1 cap).
+    (16320, 128, 2048): (12, 2, 8, (2, 2)),  # 288 us vs 366 us default
+    (16320, 4096, 128): (4, 16, 2, (2, 2)),  # 500 us vs 536 us default
+    (16320, 4096, 1024): (8, 8, 4, (2, 2)),  # 750 us vs 775 us default
+    (16320, 4096, 6144): (16, 2, 4, (2, 2)),  # 4091 us vs 4276 us default
+    (16320, 4096, 8192): (16, 4, 4, (2, 2)),  # 7019 us vs 7660 us default
+    (4080, 128, 2048): (12, 2, 8, (2, 2)),  # 83 us vs 118 us default
+    (4080, 2048, 2048): (16, 4, 4, (2, 2)),  # 235 us vs 297 us default
+    (4080, 4096, 128): (4, 16, 1, (4, 1)),  # 148 us vs 157 us default
+    (4080, 4096, 1024): (6, 4, 4, (2, 2)),  # 210 us vs 240 us default
+    (4080, 4096, 2048): (6, 8, 4, (2, 2)),  # 398 us vs 472 us default
+    (4080, 4096, 6144): (8, 4, 10, (2, 2)),  # 1064 us vs 1206 us default
+    (4080, 8192, 4096): (8, 8, 6, (2, 2)),  # 1340 us vs 1425 us default
     # LTX-2.5 DiT on a QuietBox 2 at upstream's default canvas, 1536x1024/121f: stage 2 M=12288, stage 1 M=3072.
     # Same sweep and L1 cap as the 720p block below (2026-12-02).
     (12288, 128, 2048): (12, 2, 8, (2, 2)),  # 223 us vs 295 us default

@@ -288,6 +288,20 @@ _SWEEP_LAYERS_LTX25_QB2_1536_121F_HALO = [
     ("s0_conv_in", 128, 1024, 18, 18, 26, (18, 16, 24), (32, 48)),
 ]
 
+# 1920x1088 / 121f (the upstream README's i2v canvas): latent 16x34x60, per chip 16x17x30.
+_SWEEP_LAYERS_LTX25_QB2_1080P_121F_HALO = [
+    ("s4_res", 128, 128, 123, 138, 242, (123, 136, 240), (272, 480)),
+    ("s4_out", 128, 48, 123, 138, 242, (123, 136, 240), (272, 480)),
+    ("s3_res", 256, 256, 123, 70, 122, (123, 68, 120), (136, 240)),
+    ("s3_chg", 256, 512, 123, 70, 122, (123, 68, 120), (136, 240)),
+    ("s2_res", 512, 512, 63, 70, 122, (63, 68, 120), (136, 240)),
+    ("s1_res", 512, 512, 33, 36, 62, (33, 34, 60), (68, 120)),
+    ("s1_up", 512, 4096, 33, 36, 62, (33, 34, 60), (68, 120)),
+    ("s0_res", 1024, 1024, 18, 19, 32, (18, 17, 30), (34, 60)),
+    ("s0_up", 1024, 4096, 18, 19, 32, (18, 17, 30), (34, 60)),
+    ("s0_conv_in", 128, 1024, 18, 19, 32, (18, 17, 30), (34, 60)),
+]
+
 _SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO = [
     # (name,      C_in, C_out, T,   H,   W,  key,            logical_hw)
     ("s4_res", 128, 128, 123, 90, 162, (123, 88, 160), (176, 320)),
@@ -311,9 +325,9 @@ _SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO = [
 @pytest.mark.parametrize("mesh_device", [(2, 2)], indirect=True)
 @pytest.mark.parametrize(
     "layer_name, C_in, C_out, T, H, W, key, logical_hw",
-    _SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO
-    if os.environ.get("QB2_SWEEP_CANVAS") != "1536"
-    else _SWEEP_LAYERS_LTX25_QB2_1536_121F_HALO,
+    {"1536": _SWEEP_LAYERS_LTX25_QB2_1536_121F_HALO, "1080": _SWEEP_LAYERS_LTX25_QB2_1080P_121F_HALO}.get(
+        os.environ.get("QB2_SWEEP_CANVAS", ""), _SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO
+    ),
     ids=[l[0] for l in _SWEEP_LAYERS_LTX25_QB2_720P_121F_HALO],
 )
 def test_bruteforce_sweep_ltx25_qb2_720p_121f_halo(

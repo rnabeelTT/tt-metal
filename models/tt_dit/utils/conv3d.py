@@ -149,6 +149,24 @@ def compute_encoder_dims(height, width, h_factor, w_factor, encoder_t_chunk_size
 # Each production (mesh, resolution, temporal-mode, layer) combination gets its own entry.
 # Blockings are (C_in_block, C_out_block, T_out_block, H_out_block, W_out_block).
 _BLOCKINGS = {
+    # === LTX-2.5 conv VAE decode, 1920x1088 / 121f on a QuietBox 2 (2x2), 11x10 grid, halo mode — swept 2026-12-02
+    # (bruteforce_conv3d_sweep_ltx.py::*qb2*, QB2_SWEEP_CANVAS=1080).
+    (2, 2, 128, 1024, (3, 3, 3), 18, 17, 30): (64, 256, 2, 8, 2),  # 757us, 5.2x vs fallback, pcc 1.00000
+    (2, 2, 1024, 1024, (3, 3, 3), 18, 17, 30): (64, 256, 1, 1, 32),  # 10099us, 20.9x vs fallback, pcc 0.99999
+    (2, 2, 1024, 4096, (3, 3, 3), 18, 17, 30): (64, 256, 1, 4, 8),  # 34511us, 17.6x vs fallback, pcc 1.00000
+    (2, 2, 512, 512, (3, 3, 3), 33, 34, 60): (64, 256, 2, 4, 4),  # 10345us, 30.0x vs fallback, pcc 1.00000
+    (2, 2, 512, 4096, (3, 3, 3), 33, 34, 60): (64, 128, 4, 8, 4),  # 98186us, 26.2x vs fallback, pcc 1.00000
+    (2, 2, 512, 512, (3, 3, 3), 63, 68, 120): (64, 256, 1, 4, 8),  # 75390us, 32.2x vs fallback, pcc 1.00000
+    (2, 2, 256, 512, (3, 3, 3), 123, 68, 120): (64, 256, 1, 8, 4),  # 73240us, 2.4x vs fallback, pcc 0.99994
+    (2, 2, 256, 256, (3, 3, 3), 123, 68, 120): (64, 256, 1, 8, 4),  # 36895us, 8.7x vs fallback, pcc 0.99998
+    (2, 2, 128, 48, (3, 3, 3), 123, 136, 240): (128, 64, 6, 4, 16),  # 18401us, 3.6x vs fallback, pcc 1.00000
+    (2, 2, 128, 128, (3, 3, 3), 123, 136, 240): (
+        64,
+        128,
+        6,
+        4,
+        4,
+    ),  # 44028us, 2.9x vs fallback, pcc 0.99993 (winner (64, 128, 5, 8, 8) 37718us exceeds the in-model halo shard)
     # === LTX-2.5 conv VAE decode, 1536x1024 / 121f (upstream's default canvas) on a QuietBox 2 (2x2), 11x10 grid,
     # halo mode — swept 2026-12-02 (bruteforce_conv3d_sweep_ltx.py::*qb2*, QB2_SWEEP_CANVAS=1536).
     (2, 2, 128, 1024, (3, 3, 3), 18, 16, 24): (64, 256, 2, 2, 8),  # 505us, 5.5x vs fallback, pcc 1.00000
