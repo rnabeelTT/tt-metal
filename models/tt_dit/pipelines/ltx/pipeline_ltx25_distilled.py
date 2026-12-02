@@ -261,7 +261,24 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
             self._diffusion_decoder = diffusion
         self.vae_decoder = self._diffvae if self._diffusion_decoder else self._conv_vae_decoder
         self._register_coresident_exclusions()
+        self._release_shape_buffers()
         logger.info(f"LTX-2.5: serving shape {key} (was {cur}); {len(bank)} other shape(s) stashed")
+
+    def _release_shape_buffers(self) -> None:
+        """Free the device buffers that are cached per shape and would otherwise pile up as the served
+        shape changes: CCL ping-pong buffers and the DiffVAE's neighborhood-attention plans. Captured
+        traces point at the former, so this is paired with the server's re-capture after an eager gen."""
+        import gc
+
+        from ...layers import neighborhood_attention_plan as na_plan
+
+        freed = sum(
+            m.release_ping_pong_buffers() for m in {id(m): m for m in (self.ccl_manager, self.vae_ccl_manager)}.values()
+        )
+        na_plan._GATHER_DEVICE_PLAN_CACHE.clear()
+        na_plan._BRICKED_PLAN_CACHE.clear()
+        gc.collect()
+        logger.info(f"LTX-2.5: released {freed} cached CCL buffers and the DiffVAE plan caches")
 
     def encode_prompts(self, prompts, *, use_cache: bool = True):
         """Memoize the last few single-prompt encodes in RAM, so ``predict_num_frames`` followed by
@@ -290,6 +307,8 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
             if path is None:
                 raise FileNotFoundError(f"LTX-2.5 duration head not found ({LTX25_DURATION_HEAD})")
             head = self._duration_head = DurationHead.from_checkpoint(path)
+        if prompt not in self.__dict__.get("_prompt_memo", {}):
+            self.gemma_encoder_pair.ensure_loaded()  # dynamic_load pages the encoder out between gens
         ((v_embeds, a_embeds),) = self.encode_prompts([prompt], use_cache=self.dynamic_load)
         v = v_embeds if v_embeds.dim() == 3 else v_embeds.unsqueeze(0)
         a = None if a_embeds is None else (a_embeds if a_embeds.dim() == 3 else a_embeds.unsqueeze(0))

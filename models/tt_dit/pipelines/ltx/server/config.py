@@ -160,6 +160,10 @@ class ServerConfig:
         return dict(self.record["max_frames"])
 
     @property
+    def default_aspect(self) -> str:
+        return self.record.get("default_aspect", DEFAULT_ASPECT)
+
+    @property
     def default_frames(self) -> int:
         return int(self.record["default_frames"])
 
@@ -178,7 +182,7 @@ class ServerConfig:
             "audio": {"sample_rate": AUDIO_SAMPLE_RATE, "channels": 2, "codec": "aac"},
             "tiers": {t: {a: {"width": w, "height": h} for a, (w, h) in TIERS[t].items()} for t in self.tiers},
             "default_tier": self.default_tier,
-            "default_aspect_ratio": DEFAULT_ASPECT,
+            "default_aspect_ratio": self.default_aspect,
             "frames": {
                 "grid": "8n+1",
                 "default": self.default_frames,

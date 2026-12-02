@@ -34,7 +34,6 @@ from .config import (
     AUTO_MAX_SECONDS,
     AUTO_MIN_SECONDS,
     CANVAS_MULTIPLE,
-    DEFAULT_ASPECT,
     DEFAULT_SEED,
     FPS,
     MAX_PROMPT_CHARS,
@@ -167,7 +166,9 @@ def normalize(req: GenerationRequest, cfg: ServerConfig) -> NormalizedRequest:
         tier = req.resolution or cfg.default_tier
         if tier not in cfg.tiers:
             raise ValueError(f"resolution {tier} is not served by profile {cfg.profile} (serves {cfg.tiers})")
-        aspect = req.aspect_ratio or DEFAULT_ASPECT
+        aspect = req.aspect_ratio or (
+            cfg.default_aspect if cfg.default_aspect in TIERS[tier] else next(iter(TIERS[tier]))
+        )
         if aspect not in TIERS[tier]:
             raise ValueError(f"{tier} is served at {sorted(TIERS[tier])}, not {aspect}")
         width, height = TIERS[tier][aspect]

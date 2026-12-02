@@ -830,6 +830,23 @@ class CCLManager:
             logical_w=logical_w,
         )
 
+    def release_ping_pong_buffers(self) -> int:
+        """Free every cached ping-pong buffer (CCL outputs, halo exchanges), which are keyed by shape and
+        otherwise live forever: a server that serves several shapes accumulates one set per shape.
+
+        Only safe when no captured trace still points at them; the next op of each shape reallocates.
+        Returns the number of tensors freed.
+        """
+        freed = 0
+        for buffers in self._ping_pong_buffer_cache.values():
+            for buf in buffers if isinstance(buffers, (list, tuple)) else [buffers]:
+                if isinstance(buf, ttnn.Tensor):
+                    ttnn.deallocate(buf)
+                    freed += 1
+        self._ping_pong_buffer_cache.clear()
+        self._ping_pong_buffer_indices.clear()
+        return freed
+
     def reset_global_semaphores(self):
         """Reset all global semaphores to 0"""
         for axis in [0, 1]:

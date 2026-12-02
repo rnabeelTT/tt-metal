@@ -13,9 +13,9 @@
       "topology": "linear",
       "is_fsdp": false,
       "dynamic_load": true,
-      "traced": true,
+      "traced": false,
       "l1_small_size": 32768,
-      "trace_region_size": 500000000,
+      "trace_region_size": 0,
       "decoder": "diffvae",
       "precision": "bf16 DiT, HiFi2; 8+3 steps",
       "tiers": [
@@ -37,6 +37,21 @@
           "width": 1536,
           "height": 1024,
           "num_frames": 121
+        },
+        {
+          "width": 1536,
+          "height": 1024,
+          "num_frames": 97
+        },
+        {
+          "width": 1536,
+          "height": 1024,
+          "num_frames": 81
+        },
+        {
+          "width": 1536,
+          "height": 1024,
+          "num_frames": 65
         }
       ],
       "env": {
@@ -59,29 +74,26 @@
       "precision": "bf8 DiT linears, LoFi; 6+1 steps",
       "tiers": [
         "540p",
-        "720p",
-        "1024p",
-        "1080p"
+        "720p"
       ],
-      "default_tier": "1024p",
+      "default_tier": "720p",
       "default_frames": 121,
       "max_frames": {
         "540p": 241,
-        "720p": 121,
-        "1024p": 121,
-        "1080p": 121
+        "720p": 121
       },
       "warm_shapes": [
         {
-          "width": 1536,
-          "height": 1024,
+          "width": 1280,
+          "height": 704,
           "num_frames": 121
         }
       ],
       "env": {
         "LTX_QUALITY": "medium",
         "LTX_ENCODER_FSDP": "1"
-      }
+      },
+      "default_aspect": "16:9"
     }
   }
 }
