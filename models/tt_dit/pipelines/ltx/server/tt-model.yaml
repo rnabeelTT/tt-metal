@@ -20,6 +20,7 @@ weights:
     - "vae/ltx-2.5-video-vae-conv-bf16.safetensors"
     - "vae/ltx-2.5-audio-vae-bf16.safetensors"
     - "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+    - "model_patches/ltx-2.5-duration-head-bf16.safetensors"
 
 source:
   tt_metal: /home/raahem/FORK-tt-metal
@@ -90,67 +91,76 @@ card:
     LTX-2.5 distilled: a 22B joint audio-video diffusion transformer that generates a video clip and its
     synchronised stereo soundtrack from a text prompt, optionally conditioned on a first frame, a last frame or
     interior keyframes. Everything runs on device: the Gemma-4 12B text encoder, the two-stage DiT (half-resolution
-    denoise, 2x latent upsample, full-resolution refine), the video VAE and the audio VAE + vocoder.
-  architecture: 48-block AV DiT (4096 hidden, 32 heads), Gemma-4 12B text encoder, causal conv video VAE, mel VAE + BWE vocoder
+    denoise, 2x latent upsample, full-resolution refine), the DiffVAE or conv video decoder and the audio VAE + vocoder.
+    The default profile follows upstream's `ltx_pipelines.distilled` recipe: 1536x1024 output, the distilled 8+3-step
+    schedule with the stage-1 ancestral sampler, the duration head choosing the clip length, seed 10, 24 fps.
+  architecture: 48-block AV DiT (4096 hidden, 32 heads), Gemma-4 12B text encoder, DiffVAE / causal conv video decoder, mel VAE + BWE vocoder, duration head
   status: Experimental community bring-up
   intended_use: >
-    Short generated video clips with sound (up to ~10 s at 540p, 5 s at 720p), one request at a time, from a text
-    prompt or a prompt plus conditioning images.
+    Short generated video clips with sound (up to 5 s from 720p to 1080p, 10 s at 540p), one request at a time, from a
+    text prompt or a prompt plus conditioning images.
   out_of_scope_use: >
     The non-distilled (Pro) checkpoint, IC-LoRAs, the temporal upscaler and video-to-video are not included.
   prerequisites: |
     - 1 GB hugepages mounted at `/dev/hugepages-1G`
-    - About 75 GB of disk for the weights (six files of the `Lightricks/LTX-2.5` repo, which is gated: accept its licence on the Hub and log in with `hf auth login` first)
+    - About 75 GB of disk for the weights (seven files of the `Lightricks/LTX-2.5` repo, which is gated: accept its licence on the Hub and log in with `hf auth login` first)
     - About 90 GB of host RAM: weights that are paged off the chips between stages are kept in RAM, not on disk
   quickstart: |
     ### Try it
     ```bash
     curl -s localhost:20000/v1/health
     ID=$(curl -s localhost:20000/v1/videos/generations -H 'Content-Type: application/json' \
-      -d '{"prompt":"A red fox trotting through fresh snow at dawn, its breath steaming, soft crunching footsteps and distant birdsong","seed":7}' \
+      -d '{"prompt":"A red fox trotting through fresh snow at dawn, its breath steaming, soft crunching footsteps and distant birdsong"}' \
       | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
     until [ "$(curl -s localhost:20000/v1/videos/generations/$ID | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')" = completed ]; do sleep 2; done
     curl -s localhost:20000/v1/videos/generations/$ID/download -o fox.mp4
     ```
+    That request uses upstream's defaults: 1536x1024, the length picked by the duration head, seed 10.
     Image-to-video: add `"image": "<base64 PNG/JPEG>"` (the first frame), or `"image_prompts": [{"image": "...", "position": "first"|"last"|<frame>, "strength": 1.0}]`
-    for a last frame or interior keyframes. For the ~2.5x faster bf8 profile: `tt-model serve raahemnabeel/ltx-2.5 --profile p300x2-fast`.
+    for a last frame or interior keyframes. Faster bf8 profile (720p): `tt-model serve raahemnabeel/ltx-2.5 --profile p300x2-fast`.
   usage: |
     `POST /v1/videos/generations` returns **202** and a job; poll `GET /v1/videos/generations/{id}` until `status` is
     `completed`, then fetch the mp4 from `GET /v1/videos/generations/{id}/download`. `DELETE` on the job cancels it
     while queued. `GET /v1/capabilities` lists the canvases and limits; `GET /v1/health` reports readiness.
 
-    | field | meaning | default |
+    | field | meaning | default (`p300x2`) |
     | --- | --- | --- |
     | `prompt` | text prompt (describe the sound too: audio is generated with the video) | required |
-    | `resolution` + `aspect_ratio` | `540p` / `720p` and `16:9`, `9:16`, `1:1`, `4:3`, `3:4` | `720p`, `16:9` (1280x704) |
-    | `width`, `height` | explicit canvas, multiples of 64, within the 720p pixel budget | |
-    | `num_frames` or `duration_seconds` | clip length at 24 fps, snapped up to 8n+1 frames | 121 (5 s) |
-    | `seed` | reproducible output: same request + seed on the same profile gives the same file | random |
-    | `image` / `image_prompts` | conditioning frames (first, last, or a frame index) with a `strength` | none |
+    | `resolution` + `aspect_ratio` | `540p`, `720p`, `1024p`, `1080p` and `3:2`, `2:3`, `16:9`, `9:16`, `1:1`, `4:3`, `3:4` (1080p: 16:9 / 9:16) | `1024p`, `3:2` = 1536x1024, upstream's default |
+    | `width`, `height` | explicit canvas, multiples of 64 (upstream's stage-1 multiple of 32) | |
+    | `num_frames` or `duration_seconds` | clip length at 24 fps, floored onto 8n+1 frames like upstream | the duration head's prediction (1 s up to the canvas cap) |
+    | `seed` | same request + seed on the same profile gives the same file | 10 (upstream's default) |
+    | `image` / `image_prompts` | conditioning frames (first, last, or a frame index) with a `strength`, CRF 18 like upstream | none |
 
-    Video is h264 at 24 fps; audio is 48 kHz stereo AAC. Limits: 720p up to 121 frames (5 s), 540p up to 241 frames (10 s).
+    Video is h264 at 24 fps; audio is 48 kHz stereo AAC. Length caps: 5 s (121 frames) at 720p, 1024p and 1080p, 10 s at
+    540p. Clips up to 1280x704x121 decode with the DiffVAE (upstream's decoder); larger ones with the conv VAE, the
+    lighter decoder Lightricks ships for the same latents, because the DiffVAE does not fit four chips above that.
   performance: |
-    Measured end to end through this package's own server on a QuietBox 2 (2x p300c), warm, 1280x704, 121 frames
-    (5 s) with audio. "request" is the HTTP job time for a new prompt.
+    Measured end to end through this package's own server on a QuietBox 2 (2x p300c), warm, with audio. Request = the
+    HTTP job time for a new prompt, including the text encode and the duration head.
 
-    | profile | DiT precision, steps | text-to-video | image-to-video | stage 1 / stage 2 | VAE / audio decode |
-    | --- | --- | --- | --- | --- | --- |
-    | `p300x2` (default) | bf16, HiFi2, 8+3 | 19.8-20.9 s | 22.9 s | 3.7 s / 6.1 s | 0.9 s / 0.8 s |
-    | `p300x2-fast` | bf8 linears, LoFi, 6+1 | 7.1 s | 9.0 s | 2.4 s / 2.5 s | 0.9 s / 0.8 s |
+    | profile | canvas, length | text-to-video | image-to-video |
+    | --- | --- | --- | --- |
+    | `p300x2` (default, bf16 8+3) | 1536x1024, duration head (3.4 s) | 20-28 s | 34 s |
+    | `p300x2` | 1536x1024, 5 s | 30 s | |
+    | `p300x2` | 1920x1088, 5 s | ~35 s (29.9 s compute) | |
+    | `p300x2` | 1280x704, 5 s (DiffVAE) | ~25 s | |
+    | `p300x2-fast` (bf8, 6+1, everything resident) | 1280x704, 5 s | 7.1 s | 9.0 s |
 
-    The 1280x704 x121 shape is traced and tuned (conv3d and matmul blockings swept for the 2x2 mesh). Other canvases,
-    lengths and image-conditioned requests run untraced and are slower; the first request at a new shape also compiles
-    its kernels (minutes). After such a request the server re-captures the 720p traces once (~30-40 s).
-    Boot: ~8 min the first time (kernel compile, cached afterwards), ~3.5 min later.
+    Conv3d and matmul blockings are swept for the 2x2 mesh at 720p, 1536x1024 and 1080p. The first request at a new
+    canvas or length compiles its kernels (about 1-3 min, cached on disk afterwards); the boot warmup pre-compiles the
+    default canvas at 65, 81, 97 and 121 frames. Boot: ~8 min the first time, ~5 min later.
 
-    Quality was checked by eye on a set of prompts and by component tests: the swept VAE conv blockings match the
-    reference blocking at PCC >= 0.9999, and every output is bit-reproducible for a given seed and profile.
-    No VBench / CLIP numbers are published yet.
+    Quality was checked by eye on a set of prompts and by component tests: the duration head matches upstream exactly,
+    the swept VAE conv blockings match the reference blocking at PCC >= 0.9999, and every output is bit-reproducible
+    for a given seed and profile. No VBench / CLIP numbers are published yet.
   limitations: |
     - **One request at a time.** `LTX_MAX_QUEUE` (default 4) bounds the queue; a fuller one returns 429.
-    - **Only the 720p 16:9 5 s shape is fast.** Other shapes run untraced, and alternating shapes costs a ~30-40 s
-      re-capture each time the server returns to 720p.
-    - **Distilled model only**: no CFG/negative prompt, no Pro checkpoint, no IC-LoRAs, no temporal upscaler.
+    - **The DiffVAE only fits up to 1280x704x121** on four chips; larger clips decode with the conv VAE.
+    - **The fast profile serves 540p and 720p only**, with everything resident on the chips; it is traced, so switching
+      shapes costs a ~30-40 s re-capture.
+    - **Distilled model only**: no CFG/negative prompt, no Pro checkpoint, no IC-LoRAs, no temporal upscaler, and the
+      duration head is capped at 5 s (10 s at 540p) rather than upstream's 20 s.
     - **Only the QuietBox 2 (p300x2) is supported.** The bf16 DiT alone is 22 GB per chip on four chips; one- and
       two-chip boards are not served by this package.
     - Every boot converts the checkpoint (~2 min) rather than keeping a ~70 GB converted-weight cache on disk.
