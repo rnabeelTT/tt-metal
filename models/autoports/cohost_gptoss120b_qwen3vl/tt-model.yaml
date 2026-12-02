@@ -85,7 +85,7 @@ serve_profiles:
   hardware: p300x2
   # gpt-oss's model code takes MESH_DEVICE P150x4 (the same (1, 4) line as P300x2); its card measured it on a QuietBox 2
   mesh_device: P150x4
-  description: gpt-oss-120b + Qwen3-VL-Embedding-8B + Qwen3-VL-Reranker-8B (text inputs) on all four chips of a QuietBox 2.
+  description: gpt-oss-120b (131,072-token context, 267,520-token shared KV pool) + Qwen3-VL-Embedding-8B + Qwen3-VL-Reranker-8B (text inputs only) on all four chips of a QuietBox 2.
   env:
     # process-wide: the plugin and gpt-oss's modules read these at import, before any member's env applies
     GPT_OSS_MODEL_SIZE: 120b
@@ -97,7 +97,13 @@ serve_profiles:
     GPT_OSS_20B_SLIDING_RING: '1'
     GPT_OSS_20B_PREFIX_CACHING: '1'
     GPT_OSS_20B_FUSED_B1: '1'
-    GPT_OSS_20B_KV_POOL_BLOCKS: '4640'
+    # KV pool sized to the DRAM left after all three members load (journal cohost-g120:0016): 4,180 blocks x 64 =
+    # 267,520 tokens, 1.33 GiB/chip; 29.19 of 30.71 GiB/chip held after boot, 1.52 GiB free for prefill transients
+    GPT_OSS_20B_KV_POOL_BLOCKS: '4180'
+    # batched prefill only for prompts up to 256 padded tokens (32 x 256 = 8,192 = one prefill chunk): the package's
+    # default (2,048 per prompt, 32,768 in all) warms a 16 x 1,024 batch whose transient does not fit beside the 8B pair
+    GPT_OSS_20B_BATCHED_PREFILL_MAX_LEN: '256'
+    GPT_OSS_20B_BATCHED_PREFILL_WARMUP: 128,256
     TT_METAL_VISIBLE_DEVICES: 0,1,2,3
     TT_VISIBLE_DEVICES: 0,1,2,3
     EXTRA_MODELS_DIR: /opt/gpt-oss-120b/vllm_models
@@ -113,6 +119,50 @@ verify:
 - "import tt_cohost, cohost_qwen3vl.member, qwen_vl_utils, av; from models.autoports.qwen_qwen3_vl_embedding_8b.inputs import EmbedFormatter; from models.autoports.qwen_qwen3_vl_reranker_8b.tt.inputs import PairFormatter; from cohost_qwen3vl import split, engine"
 - "from models.autoports.openai_gpt_oss_20b.tt.generator_vllm import TTGptOssForCausalLM; assert TTGptOssForCausalLM"
 card:
-  description: TBD
-  performance: TBD (not yet measured)
-  limitations: TBD (not yet validated)
+  description: >-
+    A deep-research serving stack on one QuietBox 2: gpt-oss-120b (chat, reasoning with `reasoning_effort`, tool calls)
+    with Qwen3-VL-Embedding-8B (retrieval embeddings) and Qwen3-VL-Reranker-8B (relevance scores), served at the same
+    time from one process on all four Blackhole chips, each on its own endpoint. gpt-oss-120b runs the model code and
+    settings of [jashansinghTT/gpt-oss-120b-blackhole-fast](https://huggingface.co/jashansinghTT/gpt-oss-120b-blackhole-fast)
+    (tensor parallel over the four chips). The two 8B models share one Qwen3-VL text tower whose weights are sharded
+    by chip: chips 0-1 hold the embedder, chips 2-3 the reranker. Text inputs only. The models take turns on the chips.
+    Endpoints, from the serve port: gpt-oss-120b on +0 (OpenAI chat and completions, tool calls), the reranker on +4
+    (`/v1/rerank`, `/v1/score`), the embedder on +5 (`/v1/embeddings`, 4096-d), the co-host status on +6.
+  attribution: >-
+    Serves [openai/gpt-oss-120b](https://huggingface.co/openai/gpt-oss-120b) by OpenAI,
+    [Qwen/Qwen3-VL-Embedding-8B](https://huggingface.co/Qwen/Qwen3-VL-Embedding-8B) and
+    [Qwen/Qwen3-VL-Reranker-8B](https://huggingface.co/Qwen/Qwen3-VL-Reranker-8B) by the Qwen team, with unmodified
+    checkpoints (converted to lower precision on load).
+  intended_use: Retrieval-augmented and deep-research agents that need a large reasoning model with tool calling, an embedder and a reranker at once on one box.
+  performance: |
+    Measured on one QuietBox 2 (4x Blackhole p300c), 2026-12-02, profile `p300x2`, all three members loaded.
+    Decode: `ttdr bench decode` (256 output tokens, ignore_eos, temperature 1, top_k 20; wall time includes TTFT).
+
+    | gpt-oss-120b | this package, 8B models idle | gpt-oss-120b package alone, same box | this package, 8B models saturated |
+    | --- | ---: | ---: | ---: |
+    | 1 user | 183.2 tok/s | 182.8 tok/s | 12.5 tok/s |
+    | 8 users (total) | 214.5 tok/s | 216.1 tok/s | 32.3 tok/s |
+    | 32 users (total) | 667.5 tok/s | 659.9 tok/s | 111.6 tok/s |
+    | one 130,978-token request | 38.8 s | 37.2 s | |
+
+    "Saturated" is four clients sending 64-document embedding and 32-document rerank requests back to back without
+    pause: the 8B passes and gpt-oss steps take turns, so heavy retrieval traffic slows the LLM in proportion.
+
+    | | value |
+    | --- | ---: |
+    | Reranker, 30 passages of ~500 tokens, LLM idle | 2.15 s (p50) |
+    | DRAM per chip after boot | 29.19 of 30.71 GiB (8B pair 8.03, gpt-oss weights 19.70, gpt-oss KV 1.33, warm-up and traces 0.13) |
+    | L1 held per core | 212.7 KiB |
+    | Ready, warm caches | 611 s |
+    | gpt-oss-120b shared KV pool | 267,520 tokens (4,180 blocks of 64) |
+  limitations: |
+    - **Validated on hardware (2026-12-02), profile `p300x2`:** gpt-oss-120b greedy output 8/8 identical to the gpt-oss-120b package served alone, with the 8B models idle, with both busy the whole time, and after the load runs; tool calls and `reasoning_effort` through the OpenAI API; one full 131,072-token request; text embeddings vs the single-model embedder package cosine mean 0.99936 (min 0.99921, 16 texts), identical idle and busy; reranker vs the single-model reranker package same top-1 on 4/4 queries (full order 3/4, max score difference 0.028); on 30 FinanceBench questions x 30 pages of their own filing, the reranker puts a gold page first on 21/30 and in the top 5 on 29/30. Not run: a 60-minute soak, evals, the clean-host check.
+    - gpt-oss-120b compiles programs after trace capture (73 after the validation run, for prefill shapes its warm-up does not cover: long-prompt chunks and some prompt lengths); its greedy output and the 8B outputs were unchanged afterwards. The 8B models compile none.
+    - The models take turns on the chips: embedding and rerank passes pause gpt-oss decode, and a long gpt-oss prefill delays embedding and rerank requests.
+    - gpt-oss-120b serves at most 32 sequences with a 267,520-token shared KV pool (one user still reaches 131,072 tokens; about two full-length requests at once), sized to the DRAM left by the 8B models. Concurrent prompts longer than 256 tokens prefill one at a time (the single-model package batches up to 2,048-token prompts).
+    - Text only: the embedder and reranker reject images (HTTP 400); gpt-oss-120b is text-only.
+    - Rerank scores are not bit-identical between a request served alone and one batched with others (max difference 0.0077 seen; order of near-ties can swap). The reranker runs the embedder's precision policy (`p0_bfp8_hifi2`); the single-model reranker package defaults to `p1_mlp_lofi`.
+    - Each model keeps its own license: gpt-oss-120b Apache-2.0, Qwen3-VL-Embedding/Reranker Apache-2.0.
+    - Serving needs a tt-model with `kind: cohost` (tenstorrent/tt-model-manager main).
+  license:
+    id: apache-2.0

@@ -69,5 +69,20 @@ def tools(base):
     print("TOOLS_OK" if ok else "TOOLS_FAIL", "EFFORT_OK" if lens["high"][0] > lens["low"][0] else "EFFORT_SAME")
 
 
+def long(base, target="130900"):
+    """One request at the full context: ~target prompt tokens + 100 output tokens (<= 131,072)."""
+    target = int(target)
+    words = " ".join(f"Item {i}: the value of register R{i % 97} is {i * 7919 % 100003}." for i in range(9000))
+    toks = post(f"{base}/tokenize", {"model": MODEL, "prompt": words})["tokens"]
+    prompt_ids = toks[:target - 40]
+    tail = post(f"{base}/tokenize", {"model": MODEL, "prompt": "\nQuestion: what is the value of register R5 in Item 5? Answer:"})["tokens"]
+    ids = prompt_ids + tail
+    t = time.perf_counter()
+    r = post(f"{base}/v1/completions", {"model": MODEL, "prompt": ids, "max_tokens": 100, "temperature": 0})
+    u = r["usage"]
+    print(f"LONG prompt {u['prompt_tokens']} + completion {u['completion_tokens']} = {u['prompt_tokens'] + u['completion_tokens']} tokens "
+          f"in {time.perf_counter() - t:.1f} s: {r['choices'][0]['text'][:120]!r}")
+
+
 if __name__ == "__main__":
-    {"greedy": greedy, "cmp": cmp, "tools": tools}[sys.argv[1]](*sys.argv[2:])
+    {"greedy": greedy, "cmp": cmp, "tools": tools, "long": long}[sys.argv[1]](*sys.argv[2:])
