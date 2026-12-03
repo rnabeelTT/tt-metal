@@ -89,7 +89,7 @@ card:
   attribution: >
     Derived from Lightricks/LTX-2.5 (the distilled 22B checkpoint, weights unmodified). The TTNN port is the
     tt_dit LTX pipeline (models/tt_dit/pipelines/ltx) with the LTX-2.5 Gemma-4 text path.
-  description: >
+  description: |
     LTX-2.5 distilled: a 22B joint audio-video diffusion transformer that generates a video clip and its
     synchronised stereo soundtrack from a text prompt, optionally conditioned on a first frame, a last frame or
     interior keyframes. Everything runs on device: the Gemma-4 12B text encoder, the two-stage DiT (half-resolution
@@ -99,6 +99,17 @@ card:
     the clip length, seed 10, 24 fps.
     Architecture: 48-block AV DiT (4096 hidden, 32 heads), Gemma-4 12B text encoder, DiffVAE / causal conv video
     decoder, mel VAE + BWE vocoder, duration head. A community bring-up.
+
+    ### Samples
+    Unedited outputs of this package's default profile on a QuietBox 2, with sound (unmute the players). Seed 10 unless
+    noted; the same request reproduces the same file.
+
+    <table>
+    <tr><td width="50%"><video controls preload="metadata" src="https://huggingface.co/raahemnabeel/ltx-2.5/resolve/main/samples/fox_snow.mp4"></video><br><sub>1536x1024, 3.4 s (duration head). A red fox trotting through fresh snow at dawn, its breath steaming, soft crunching footsteps and distant birdsong</sub></td><td width="50%"><video controls preload="metadata" src="https://huggingface.co/raahemnabeel/ltx-2.5/resolve/main/samples/hummingbird.mp4"></video><br><sub>1536x1024, 4.4 s (duration head). A hummingbird hovering at a red hibiscus flower in slow motion, iridescent feathers, soft garden ambience and the hum of wings</sub></td></tr>
+    <tr><td width="50%"><video controls preload="metadata" src="https://huggingface.co/raahemnabeel/ltx-2.5/resolve/main/samples/forest_valley.mp4"></video><br><sub>1536x1024, 3.4 s (duration head). A drone shot gliding over a misty pine forest valley at sunrise, a river winding below, birdsong and a gentle wind</sub></td><td width="50%"><video controls preload="metadata" src="https://huggingface.co/raahemnabeel/ltx-2.5/resolve/main/samples/barista.mp4"></video><br><sub>1536x1024, 2.7 s (duration head). A barista pouring latte art into a white cup in a cozy cafe, steam rising, espresso machine hissing and soft chatter</sub></td></tr>
+    <tr><td width="50%"><video controls preload="metadata" src="https://huggingface.co/raahemnabeel/ltx-2.5/resolve/main/samples/lighthouse_storm.mp4"></video><br><sub>1536x1024, 3.4 s (duration head). A lighthouse on a rocky cliff during a thunderstorm at night, lightning flashes, crashing waves and howling wind</sub></td><td width="50%"><video controls preload="metadata" src="https://huggingface.co/raahemnabeel/ltx-2.5/resolve/main/samples/guitarist_i2v.mp4"></video><br><sub>1536x1024, 4.0 s. Image-to-video from <a href="https://huggingface.co/raahemnabeel/ltx-2.5/resolve/main/samples/guitarist_first_frame.jpg">this first frame</a>: "The guitarist starts strumming a gentle folk melody and smiles, warm lamp light, the camera slowly pushes in" (seed 3)</sub></td></tr>
+    <tr><td width="50%"><video controls preload="metadata" src="https://huggingface.co/raahemnabeel/ltx-2.5/resolve/main/samples/ocean_540p.mp4"></video><br><sub>960x576, 5 s. Ocean waves crashing on black volcanic rocks at sunset, spray in the air, roaring surf (seed 11)</sub></td></tr>
+    </table>
   intended_use: >
     Short generated video clips with sound (up to 5 s from 720p to 1080p, 10 s at 540p), one request at a time, from a
     text prompt or a prompt plus conditioning images.
@@ -140,6 +151,17 @@ card:
     Video is h264 at 24 fps; audio is 48 kHz stereo AAC. Length caps: 5 s (121 frames) at 720p, 1024p and 1080p, 10 s at
     540p. Clips up to 1280x704x121 decode with the DiffVAE (upstream's decoder); larger ones with the conv VAE, the
     lighter decoder Lightricks ships for the same latents, because the DiffVAE does not fit four chips above that.
+
+    ### Browser demo
+    `code/models/tt_dit/pipelines/ltx/server/demo_gradio.py` is a small Gradio front end for the API above. It runs on any
+    machine that can reach the server's port, outside the container:
+    ```bash
+    hf download raahemnabeel/ltx-2.5 code/models/tt_dit/pipelines/ltx/server/demo_gradio.py --local-dir ltx-demo
+    pip install "gradio>=4.44" requests
+    python ltx-demo/code/models/tt_dit/pipelines/ltx/server/demo_gradio.py --url http://localhost:20000   # --share for a public link
+    ```
+    It offers a prompt, optional first/last frame images, the resolution, length and seed (the fast profile's one canvas
+    only), shows the job's progress and plays the result.
   performance: |
     Measured end to end through this package's server on a QuietBox 2 (2x p300c), warm, with audio. Request = the HTTP
     job time for a new prompt, including the text encode and the duration head.

@@ -84,6 +84,9 @@ Run without `TT_DIT_CACHE_DIR` unless disk is plentiful (converted cache ~70 GB)
 - **First-boot compile of every auto length** (`precompile: true`, 13 lengths at 1536x1024) with markers under
   `TT_METAL_CACHE/ltx25-precompiled/<ttnn version>/<profile>/` so later boots skip it.
 - `LTX_API_KEY`, per-job memory line in the log, `runtime.lock` pinned to the published lock.
+- **Demo**: `server/demo_gradio.py` (Gradio client for the HTTP API; follows `/v1/capabilities`). The card embeds
+  seven sample clips from `samples/` in the HF repo, uploaded separately (`tt-model push` only replaces `code/` and
+  `image/`, so they persist across republishes).
 
 ## Quality evaluation (done)
 
