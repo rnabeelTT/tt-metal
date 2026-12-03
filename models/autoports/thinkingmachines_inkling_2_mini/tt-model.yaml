@@ -36,8 +36,9 @@ source:
 
 runtime:
   vllm: {version: "0.26.0"}
-  plugin: {path: /home/raahem/vllm-tt-plugin-inkling}   # inkling-mm (d53d9b3): the plugin every serving run of this port used
+  plugin: {path: /home/raahem/vllm-tt-plugin-inkling}   # inkling-mm (8d7a0f4): 6ae2a22 + engine-parser content fix (no <|end_message|> in non-streaming answers with tools)
   extra_models_dir: models/autoports/thinkingmachines_inkling_2_mini/vllm_bundle
+  lock: requirements.lock   # the published 6342b70a70a6 build's dependency set (a rebuild otherwise re-resolves)
   overrides: ["torch==2.11.0+cpu", "torchvision==0.26.0+cpu", "transformers==5.12.1", "tokenizers==0.22.2",
               "numpy==1.26.4"]
 
