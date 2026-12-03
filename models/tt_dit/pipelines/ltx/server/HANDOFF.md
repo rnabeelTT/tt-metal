@@ -5,12 +5,14 @@ Where the LTX-2.5 (Lightricks/LTX-2.5, distilled) bring-up on QuietBox 2 stands,
 ## State
 
 - **Branch** `raahem/ltx-2.5` (= `origin/ltx-rt` + `origin/ttp/t48-ltx25-integrated` + this work). Port notes: `models/tt_dit/models/LTX2_5_PORT.md`.
-- **Published** `raahemnabeel/ltx-2.5` on HF, **still private**, container package (tt-model v5.1, kind `tt-dit-server`),
-  image built from tag `published/ltx-2.5` = `57053b98f7e`. Profiles `p300x2` (default) and `p300x2-fast`.
-  - Make it public: `hf repos settings raahemnabeel/ltx-2.5 --no-private`; catalog: `tt-model publish raahemnabeel/ltx-2.5`.
-- **Original machine wiped** of everything LTX (weights, image, caches, scratch). The second QB2 that re-gated the
-  published package from scratch found and fixed the issues under "Go-live fixes" below; those changes are on the
-  branch and not yet in the published image (repackage pending sign-off).
+- **Live** `raahemnabeel/ltx-2.5` on HF: public and listed in the tt-model catalog (2026-12-03). Container package
+  (tt-model v5.1, kind `tt-dit-server`), image `tt-model/ltx-2.5:6ecbf759e9f4` built from tag `published/ltx-2.5`
+  (the go-live fixes commit). Profiles `p300x2` (default) and `p300x2-fast`.
+  - Release gate on the built image: cold first boot 2322 s (precompile 1347 s), warm boot 280 s, fast boot 251 s;
+    byte-identical repeats after canvas churn and after I2V; fast off-shape requests 422; a fresh Hub pull reproduces
+    the gate's bytes.
+- **Original machine wiped** of everything LTX. The second QB2 re-gated the first package from scratch and found and
+  fixed the issues under "Go-live fixes" below; they are in the live image.
 - Only p300x2 (2x2 mesh) is supported. p150 / p150x2 were not attempted: the bf16 DiT alone is ~22 GB per chip on 4 chips.
 
 ## Serving code
