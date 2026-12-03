@@ -70,10 +70,17 @@ Run without `TT_DIT_CACHE_DIR` unless disk is plentiful (converted cache ~70 GB)
 - **One DRAM OOM killed the engine**: it now pages everything off, retries once, and keeps serving.
 - **Upstream recipe drift**: ltx-pipelines >= 1.4 samples both distilled stages with ancestral Euler (stage 2 at
   seed + 20000). `LTX25_S2_ANCESTRAL=1` in `p300x2`. A/B: CLIP 30.8 vs 31.2 (5 prompts), visually indistinguishable.
-- **Fast profile, pre-existing**: the first I2V after an off-canvas request (+ the trace re-capture after it) decoded
-  to noise, from identical latents, and corrupted the traced gens after it. Not root-caused (it behaves like a
-  placement bug: an earlier I2V's leaked conditioning cache masked it). Contained by restricting `p300x2-fast` to its
-  traced canvas (`only_shape`); everything else is refused with a pointer to the default profile.
+- **Fast profile, pre-existing, root-caused**: an I2V after an off-canvas request decoded to noise and corrupted every
+  traced gen after it. Cause: the Gemma encode trace, captured at boot, was never released by `rewarm()`. The
+  off-canvas gen reloads the home upsampler/decoder elsewhere on its way back; the next *new* prompt replayed the stale
+  Gemma capture, whose activations now covered the decoder weights (a cached prompt skips Gemma, which is why an
+  earlier I2V with the same prompt "protected" later ones). Fix: `reset_traces()` releases the Gemma trace too
+  (`release_trace()` on both Gemma pairs), the engine rewarms before the first home-shape gen after an off-shape one
+  (I2V included), and off-shape gens encode untraced. Verified with `only_shape` lifted (540p round trips, I2V right
+  after, new prompts on both canvases): all byte-identical to the clean runs, except the first 540p gen after a
+  return, which differed at 43.7 dB PSNR (not corruption; not chased). `p300x2-fast` still serves only its traced
+  canvas: other ones run eager, no faster than the default profile, and cost a re-capture on the way back.
+  `LTX_DEBUG_RESIDENCY=1` logs every module load/eviction with its first weight's address.
 - **First-boot compile of every auto length** (`precompile: true`, 13 lengths at 1536x1024) with markers under
   `TT_METAL_CACHE/ltx25-precompiled/<ttnn version>/<profile>/` so later boots skip it.
 - `LTX_API_KEY`, per-job memory line in the log, `runtime.lock` pinned to the published lock.

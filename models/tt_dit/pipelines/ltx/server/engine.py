@@ -211,8 +211,8 @@ def normalize(req: GenerationRequest, cfg: ServerConfig) -> NormalizedRequest:
         raise ValueError(f"mode {mode} needs at least one image")
     only = cfg.record.get("only_shape")
     if only and (width, height, num_frames) != (only["width"], only["height"], only["num_frames"]):
-        # The traced profile serves one canvas and length. Others ran eager there, and an off-canvas request
-        # left the next image-conditioned one decoding to noise (and the traced gens after it corrupted).
+        # The traced profile serves one canvas and length: another one runs eager (no faster than the default
+        # profile) and costs a ~30 s re-capture on the way back, so it is refused rather than served slowly.
         raise ValueError(
             f"profile {cfg.profile} serves {only['width']}x{only['height']} at {only['num_frames']} frames "
             f"({only['num_frames'] / FPS:.2f} s) only; serve the default profile for other canvases or lengths"
@@ -309,6 +309,7 @@ class LTXEngine:
         self._tmp = Path(tempfile.mkdtemp(prefix="ltx25-img-"))
         self._trace_sig: tuple | None = None  # (width, height, frames) the traces hold
         self._traces_dirty = False  # an eager gen ran since the last capture; see _generate
+        self._shape_moved = False  # an off-shape gen re-placed the upsampler/decoder since the last capture
 
     # ---------------------------------------------------------------- lifecycle
     def start(self) -> None:
@@ -579,16 +580,27 @@ class LTXEngine:
         # i2v graph -- runs eager, which is byte-identical: capturing outside warmup would compile inside
         # the capture (refused by the device), and a second trace family would not fit the trace region.
         sig = (req.width, req.height, req.num_frames)
-        eager = bool(self.cfg.record.get("traced")) and (bool(req.images) or sig != self._trace_sig)
-        if eager:
-            self._traces_dirty = True
-        elif self._traces_dirty:
-            # An eager gen allocated around the captured traces and the dynamic-load reloads re-placed
-            # weights; replaying the old captures would read stale addresses (a solid grey clip).
+        traced = bool(self.cfg.record.get("traced"))
+        off_shape = traced and sig != self._trace_sig
+        eager = traced and (bool(req.images) or off_shape)
+        if traced and not off_shape and (self._shape_moved or (self._traces_dirty and not eager)):
+            # An eager gen allocated around the captured traces, and an off-shape one also reloaded the home
+            # upsampler/decoder elsewhere. Replaying the old captures would read stale addresses (a grey clip)
+            # or, worse, write their activations over the reloaded weights (noise from then on): rewarm
+            # reloads the home pair first and captures every trace afresh around it.
             t_r = time.time()
             self.pipeline.rewarm()
-            self._traces_dirty = False
+            self._traces_dirty = self._shape_moved = False
             self.log(f"{job.id}: re-captured the traces after an eager gen in {time.time() - t_r:.1f} s")
+        if eager:
+            self._traces_dirty = True
+        gemma = getattr(self.pipeline, "gemma_encoder_pair", None) if off_shape else None
+        if off_shape:
+            # This gen swaps in another shape's pair, placed after every capture: from here until the next
+            # rewarm, no boot-time capture may replay (the audio traces are already off away from home).
+            self._shape_moved = True
+            if gemma is not None and hasattr(gemma, "defer_trace_capture"):
+                gemma.defer_trace_capture()  # encode untraced
         job.set_phase("encoding")
         t0 = time.time()
         # Eager gens also take the host round-trip between the stages: the device-resident transition
@@ -614,6 +626,8 @@ class LTXEngine:
                     os.environ[key] = value
             for path, *_ in images or []:
                 Path(path).unlink(missing_ok=True)
+            if gemma is not None and hasattr(gemma, "open_trace_gate"):
+                gemma.open_trace_gate()
         job.timings["total_s"] = round(time.time() - t0, 3)
         for label, seconds in getattr(self.pipeline, "last_timings", None) or []:
             key = label.lower().replace(" ", "_").replace("-", "_") + "_s"

@@ -216,6 +216,16 @@ class Gemma4TokenizerEncoderPair:
         """Allow the next encode to capture/replay its trace (see ``_trace_gate_open``)."""
         self._trace_gate_open = True
 
+    def release_trace(self) -> None:
+        """Free the captured encode trace; the next ``capture_trace`` (or gated encode) captures afresh.
+
+        Needed whenever weights are re-placed under a live capture: a replay writes its activations
+        where the capture put them, which may by then hold a reloaded module's weights."""
+        tracer = type(self)._encode_device._tracers.pop(self, None)
+        if tracer is not None:
+            tracer.release_trace()
+        self._trace_captured = False
+
     def capture_trace(self) -> None:
         """Capture the encode trace now, on a placeholder prompt, so the first request after the
         gate opens replays it instead of paying the ~1.7s capture."""

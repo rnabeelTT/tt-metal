@@ -97,13 +97,11 @@ card:
     The default profile follows upstream's `ltx_pipelines.distilled` recipe (ltx-pipelines 1.4 and later): 1536x1024
     output, the distilled 8+3-step schedule with the ancestral Euler sampler on both stages, the duration head choosing
     the clip length, seed 10, 24 fps.
-  architecture: 48-block AV DiT (4096 hidden, 32 heads), Gemma-4 12B text encoder, DiffVAE / causal conv video decoder, mel VAE + BWE vocoder, duration head
-  status: Experimental community bring-up
+    Architecture: 48-block AV DiT (4096 hidden, 32 heads), Gemma-4 12B text encoder, DiffVAE / causal conv video
+    decoder, mel VAE + BWE vocoder, duration head. A community bring-up.
   intended_use: >
     Short generated video clips with sound (up to 5 s from 720p to 1080p, 10 s at 540p), one request at a time, from a
     text prompt or a prompt plus conditioning images.
-  out_of_scope_use: >
-    The non-distilled (Pro) checkpoint, IC-LoRAs, the temporal upscaler and video-to-video are not included.
   prerequisites: |
     - 1 GB hugepages mounted at `/dev/hugepages-1G`
     - About 75 GB of disk for the weights (seven files of the `Lightricks/LTX-2.5` repo, which is gated: accept its licence on the Hub and log in with `hf auth login` first)
@@ -182,8 +180,8 @@ card:
     - **The fast profile serves 1280x704 at 5 s only** (text and image conditioning). It is traced at that shape; other
       canvases and lengths are refused with a pointer to the default profile. An image-conditioned request runs
       untraced, so the next text-only request re-captures the traces first (~26 s once).
-    - **Distilled model only**: no CFG/negative prompt, no Pro checkpoint, no IC-LoRAs, no temporal upscaler, and the
-      duration head is capped at 5 s (10 s at 540p) rather than upstream's 20 s.
+    - **Distilled model only**: no CFG/negative prompt, no Pro checkpoint, no IC-LoRAs, no temporal upscaler, no
+      video-to-video, and the duration head is capped at 5 s (10 s at 540p) rather than upstream's 20 s.
     - **Only the QuietBox 2 (p300x2) is supported.** The bf16 DiT alone is 22 GB per chip on four chips; one- and
       two-chip boards are not served by this package.
     - **Host RAM per canvas.** Each canvas/length keeps its upsampler and decoder in host RAM (~11 GB at 1536x1024).

@@ -47,6 +47,48 @@ from .pipeline_ltx_distilled import (
     _env_on,
 )
 
+
+def _install_residency_debug() -> None:
+    """Debug (LTX_DEBUG_RESIDENCY=1): log every top-level module load / eviction with its first weight's address."""
+    from ...layers.module import Module
+
+    depth = {"n": 0}
+
+    def addr(module):
+        for _, param in module.named_parameters():
+            data = getattr(param, "_data", None)
+            if data is not None:
+                try:
+                    return hex(ttnn.get_device_tensors(data)[0].buffer_address())
+                except Exception:  # noqa: BLE001
+                    return "?"
+        for _, child in module.named_children():
+            a = addr(child)
+            if a:
+                return a
+        return None
+
+    def wrap(name):
+        orig = getattr(Module, name)
+
+        def inner(self, *a, **k):
+            depth["n"] += 1
+            try:
+                return orig(self, *a, **k)
+            finally:
+                depth["n"] -= 1
+                if depth["n"] == 0:
+                    logger.info(f"RESIDENCY {name} {type(self).__name__}#{id(self) & 0xFFFFFF:06x} first={addr(self)}")
+
+        setattr(Module, name, inner)
+
+    for name in ("deallocate_weights", "load", "load_from_host", "load_torch_state_dict"):
+        wrap(name)
+
+
+if os.environ.get("LTX_DEBUG_RESIDENCY") == "1":
+    _install_residency_debug()
+
 # Image-conditioning codec round-trip CRF for 2.5 (2.3 uses 33).
 LTX25_IMAGE_CRF = int(os.environ.get("LTX25_IMAGE_CRF", "18"))
 
@@ -505,6 +547,13 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
         for tracer in type(self)._stage_transition._tracers_keyed.get(self, {}).values():
             tracer.release_trace()
         self._t12_io = None
+        # The Gemma encode trace too: it is replayed for every new prompt, and its activations were laid out
+        # around the boot-time placement. After a shape swap reloads the home upsampler/decoder elsewhere, an
+        # old capture's replay overwrote the decoder weights (every later clip decoded to noise).
+        # warmup_buffers re-captures it last, above everything resident.
+        pair = getattr(self, "gemma_encoder_pair", None)
+        if pair is not None and hasattr(pair, "release_trace"):
+            pair.release_trace()
 
     def rewarm(self) -> None:
         """Return to the traced (create-time) shape and capture its traces afresh, the way construction

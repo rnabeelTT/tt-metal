@@ -25,6 +25,7 @@ The TT pipeline has env-gated debug hooks (all off by default) for a like-for-li
 | `LTX_DUMP_STEPS=<dir>` | running latents after every denoise step |
 | `LTX_DEBUG_FORCE_XIN=<dir>` | with `<dir>/ENABLE` present, start every step from the reference's per-step input (teacher forcing) |
 | `LTX_DUMP_LATENTS` / `LTX_DUMP_FRAMES` / `LTX_DUMP_AUDIO` | stage-2 latents, raw uint8 frames, decoded waveform |
+| `LTX_DEBUG_RESIDENCY=1` | log every top-level module load / eviction with its first weight's device address |
 
 Recipe: run the reference with `--decoder conv --dump-steps` (it records its noise), then serve with
 `LTX_DEBUG_NOISE_FILE`, the dumps, `LTX25_DIFFVAE_MAX_VOLUME=0` (conv decoder, which draws no noise),
