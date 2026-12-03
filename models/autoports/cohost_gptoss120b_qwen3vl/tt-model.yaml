@@ -50,7 +50,7 @@ runtime:
     - --block-size
     - '64'
     - --max-num-batched-tokens
-    - '8192'
+    - '4096'
     - --enable-prefix-caching
     - --enable-chunked-prefill
     - --async-scheduling
@@ -77,7 +77,9 @@ runtime:
     port_offset: 4
   tt_config:
     fabric_config: FABRIC_1D_RING
-    trace_region_size: 1200000000
+    # gpt-oss's decode traces use 80 MiB/chip of the trace region (the 8B models capture none, see
+    # QWEN3VL_COHOST_TRACE_MAX_T); 320 MB leaves 4x that, and the 0.82 GiB/chip it frees went to the KV pool
+    trace_region_size: 320000000
 serve:
   port: 8000
 serve_profiles:
@@ -85,7 +87,7 @@ serve_profiles:
   hardware: p300x2
   # gpt-oss's model code takes MESH_DEVICE P150x4 (the same (1, 4) line as P300x2); its card measured it on a QuietBox 2
   mesh_device: P150x4
-  description: gpt-oss-120b (131,072-token context, 267,520-token shared KV pool) + Qwen3-VL-Embedding-8B + Qwen3-VL-Reranker-8B (text inputs only) on all four chips of a QuietBox 2.
+  description: gpt-oss-120b (131,072-token context, 505,600-token shared KV pool) + Qwen3-VL-Embedding-8B + Qwen3-VL-Reranker-8B (text inputs only) on all four chips of a QuietBox 2.
   env:
     # process-wide: the plugin and gpt-oss's modules read these at import, before any member's env applies
     GPT_OSS_MODEL_SIZE: 120b
@@ -93,14 +95,18 @@ serve_profiles:
     GPT_OSS_20B_SNAPSHOT: /hf/hub/models--openai--gpt-oss-120b/snapshots/b5c939de8f754692c1647ca79fbf85e8c1e70f8a
     GPT_OSS_20B_FULL_MODEL_TENSOR_CACHE: /cache/p150x4/model/full
     GPT_OSS_20B_TENSOR_CACHE: /cache/p150x4/model/decoder
-    GPT_OSS_20B_CHUNK_WARMUP: '8192'
+    # 4,096-token prefill chunks (8,192 left too little DRAM: with 8 research agents and search busy, a MoE prefill
+    # arena of 566 MB/chip found 0.7 GiB/chip free and the engine died, 2026-12-02). Halving the chunk frees ~0.75 GiB/chip
+    # of transient; taking that from the KV pool instead would cost ~2,400 of its blocks.
+    GPT_OSS_20B_CHUNK_WARMUP: '4096'
     GPT_OSS_20B_SLIDING_RING: '1'
     GPT_OSS_20B_PREFIX_CACHING: '1'
     GPT_OSS_20B_FUSED_B1: '1'
-    # KV pool sized to the DRAM left after all three members load (journal cohost-g120:0016): 4,180 blocks x 64 =
-    # 267,520 tokens, 1.33 GiB/chip; 29.19 of 30.71 GiB/chip held after boot, 1.52 GiB free for prefill transients
-    GPT_OSS_20B_KV_POOL_BLOCKS: '4180'
-    # batched prefill only for prompts up to 256 padded tokens (32 x 256 = 8,192 = one prefill chunk): the package's
+    # KV pool sized to the DRAM left after all three members load (journal cohost-g120:0021): 7,900 blocks x 64 =
+    # 505,600 tokens, 2.42 GiB/chip; 30.25 of 31.53 GiB/chip held after boot (trace region 320 MB), ~1.28 GiB free for
+    # 4,096-token prefill transients and the programs gpt-oss compiles while serving
+    GPT_OSS_20B_KV_POOL_BLOCKS: '7900'
+    # batched prefill only for prompts up to 256 padded tokens (16 x 256 = 4,096 = one prefill chunk): the package's
     # default (2,048 per prompt, 32,768 in all) warms a 16 x 1,024 batch whose transient does not fit beside the 8B pair
     GPT_OSS_20B_BATCHED_PREFILL_MAX_LEN: '256'
     GPT_OSS_20B_BATCHED_PREFILL_WARMUP: 128,256
@@ -114,6 +120,12 @@ serve_profiles:
     HF_HUB_OFFLINE: '1'
     TRANSFORMERS_OFFLINE: '1'
     QWEN3VL_COHOST_VISION: '0'
+    # The 8B models run eagerly, without traces. gpt-oss-120b compiles first-time prefill shapes after the group's
+    # trace capture by design (it releases and recaptures its own decode traces around each), and those new buffers
+    # can land in the freed scratch of an 8B trace; every 8B replay then overwrote them, and gpt-oss answered word salad
+    # ending in <|endoftext|> under agent load (29/102 replayed agent requests with embed/rerank busy, 0/102 eager;
+    # journal cohost-g120:0019-0020). Eager costs the reranker ~26% (2.71 vs 2.15 s per 30 passages), same scores.
+    QWEN3VL_COHOST_TRACE_MAX_T: '0'
 default_profile: p300x2
 verify:
 - "import tt_cohost, cohost_qwen3vl.member, qwen_vl_utils, av; from models.autoports.qwen_qwen3_vl_embedding_8b.inputs import EmbedFormatter; from models.autoports.qwen_qwen3_vl_reranker_8b.tt.inputs import PairFormatter; from cohost_qwen3vl import split, engine"
@@ -135,33 +147,34 @@ card:
     checkpoints (converted to lower precision on load).
   intended_use: Retrieval-augmented and deep-research agents that need a large reasoning model with tool calling, an embedder and a reranker at once on one box.
   performance: |
-    Measured on one QuietBox 2 (4x Blackhole p300c), 2026-12-02, profile `p300x2`, all three members loaded.
+    Measured on one QuietBox 2 (4x Blackhole p300c), 2026-12-02/03, profile `p300x2`, all three members loaded.
     Decode: `ttdr bench decode` (256 output tokens, ignore_eos, temperature 1, top_k 20; wall time includes TTFT).
 
     | gpt-oss-120b | this package, 8B models idle | gpt-oss-120b package alone, same box | this package, 8B models saturated |
     | --- | ---: | ---: | ---: |
-    | 1 user | 183.2 tok/s | 182.8 tok/s | 12.5 tok/s |
-    | 8 users (total) | 214.5 tok/s | 216.1 tok/s | 32.3 tok/s |
-    | 32 users (total) | 667.5 tok/s | 659.9 tok/s | 111.6 tok/s |
-    | one 130,978-token request | 38.8 s | 37.2 s | |
+    | 1 user | 182.9 tok/s | 182.8 tok/s | 3.7 tok/s |
+    | 8 users (total) | 222.1 tok/s | 216.1 tok/s | 18.5 tok/s |
+    | 32 users (total) | 681.6 tok/s | 659.9 tok/s | 65.0 tok/s |
+    | one 130,978-token request (uncached) | 44.1 s | 37.2 s | |
 
     "Saturated" is four clients sending 64-document embedding and 32-document rerank requests back to back without
     pause: the 8B passes and gpt-oss steps take turns, so heavy retrieval traffic slows the LLM in proportion.
 
     | | value |
     | --- | ---: |
-    | Reranker, 30 passages of ~500 tokens, LLM idle | 2.15 s (p50) |
-    | DRAM per chip after boot | 29.19 of 30.71 GiB (8B pair 8.03, gpt-oss weights 19.70, gpt-oss KV 1.33, warm-up and traces 0.13) |
-    | L1 held per core | 212.7 KiB |
-    | Ready, warm caches | 611 s |
-    | gpt-oss-120b shared KV pool | 267,520 tokens (4,180 blocks of 64) |
+    | Reranker, 30 passages of ~500 tokens, LLM idle | 2.72 s (p50) |
+    | DRAM per chip after boot | 30.25 of 31.53 GiB (8B pair 8.03, gpt-oss weights 19.70, gpt-oss KV 2.42, warm-up and traces 0.11) |
+    | Trace region | 320 MB per chip (gpt-oss decode traces use 80 MiB) |
+    | L1 held per core | 211.9 KiB |
+    | Ready, warm caches | ~600 s |
+    | gpt-oss-120b shared KV pool | 505,600 tokens (7,900 blocks of 64) |
   limitations: |
-    - **Validated on hardware (2026-12-02), profile `p300x2`:** gpt-oss-120b greedy output 8/8 identical to the gpt-oss-120b package served alone, with the 8B models idle, with both busy the whole time, and after the load runs; tool calls and `reasoning_effort` through the OpenAI API; one full 131,072-token request; text embeddings vs the single-model embedder package cosine mean 0.99936 (min 0.99921, 16 texts), identical idle and busy; reranker vs the single-model reranker package same top-1 on 4/4 queries (full order 3/4, max score difference 0.028); on 30 FinanceBench questions x 30 pages of their own filing, the reranker puts a gold page first on 21/30 and in the top 5 on 29/30. Not run: a 60-minute soak, evals, the clean-host check.
-    - gpt-oss-120b compiles programs after trace capture (73 after the validation run, for prefill shapes its warm-up does not cover: long-prompt chunks and some prompt lengths); its greedy output and the 8B outputs were unchanged afterwards. The 8B models compile none.
+    - **Validated on hardware (2026-12-02/03), profile `p300x2`:** gpt-oss-120b greedy output 8/8 identical to the gpt-oss-120b package served alone, with the 8B models idle, with both busy the whole time, and after the load runs; 102 recorded Deep Agents requests (multi-turn, tool calls, prefix-cache continuations, up to 11k tokens) replayed with the 8B models idle and again with both saturated, all coherent; tool calls and `reasoning_effort` through the OpenAI API; one full 131,072-token request; text embeddings vs the single-model embedder package cosine mean 0.99936 (min 0.99921, 16 texts); reranker vs the single-model reranker package same top-1 on 4/4 queries (full order 3/4, max score difference 0.028); on 30 FinanceBench questions x 30 pages of their own filing, the reranker puts a gold page first on 21/30 and in the top 5 on 29/30. Not run: a 60-minute soak, evals, the clean-host check.
+    - The 8B models run without traces (`QWEN3VL_COHOST_TRACE_MAX_T=0`). gpt-oss-120b compiles prefill programs while serving (hundreds over an agent run: its warm-up cannot cover every prompt length and cache-resume offset) and releases and recaptures its own decode traces around each; with traced 8B models those new buffers sat in the 8B traces' scratch and were overwritten, and gpt-oss answered word salad. Untraced, the reranker is ~26% slower and gpt-oss slows more while the 8B models are busy.
     - The models take turns on the chips: embedding and rerank passes pause gpt-oss decode, and a long gpt-oss prefill delays embedding and rerank requests.
-    - gpt-oss-120b serves at most 32 sequences with a 267,520-token shared KV pool (one user still reaches 131,072 tokens; about two full-length requests at once), sized to the DRAM left by the 8B models. Concurrent prompts longer than 256 tokens prefill one at a time (the single-model package batches up to 2,048-token prompts).
+    - gpt-oss-120b serves at most 32 sequences with a 505,600-token shared KV pool (one user still reaches 131,072 tokens; about three full-length requests at once), sized to the DRAM left by the 8B models. Prefill runs in 4,096-token chunks; concurrent prompts longer than 256 tokens prefill one at a time (the single-model package batches up to 2,048-token prompts).
     - Text only: the embedder and reranker reject images (HTTP 400); gpt-oss-120b is text-only.
-    - Rerank scores are not bit-identical between a request served alone and one batched with others (max difference 0.0077 seen; order of near-ties can swap). The reranker runs the embedder's precision policy (`p0_bfp8_hifi2`); the single-model reranker package defaults to `p1_mlp_lofi`.
+    - Embeddings and rerank scores are not bit-identical between a request served alone and one batched with others (embedding cosine min 0.998, rerank score max difference 0.0077 seen; order of near-ties can swap). The reranker runs the embedder's precision policy (`p0_bfp8_hifi2`); the single-model reranker package defaults to `p1_mlp_lofi`.
     - Each model keeps its own license: gpt-oss-120b Apache-2.0, Qwen3-VL-Embedding/Reranker Apache-2.0.
     - Serving needs a tt-model with `kind: cohost` (tenstorrent/tt-model-manager main).
   license:
