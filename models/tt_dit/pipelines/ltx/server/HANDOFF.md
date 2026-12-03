@@ -1,4 +1,4 @@
-# LTX-2.5 on QB2 — handoff (2026-12-02)
+# LTX-2.5 on QB2 — handoff (updated 2026-12-03)
 
 Where the LTX-2.5 (Lightricks/LTX-2.5, distilled) bring-up on QuietBox 2 stands, and how to pick it up on another machine.
 
@@ -8,7 +8,9 @@ Where the LTX-2.5 (Lightricks/LTX-2.5, distilled) bring-up on QuietBox 2 stands,
 - **Published** `raahemnabeel/ltx-2.5` on HF, **still private**, container package (tt-model v5.1, kind `tt-dit-server`),
   image built from tag `published/ltx-2.5` = `57053b98f7e`. Profiles `p300x2` (default) and `p300x2-fast`.
   - Make it public: `hf repos settings raahemnabeel/ltx-2.5 --no-private`; catalog: `tt-model publish raahemnabeel/ltx-2.5`.
-- **Original machine wiped** of everything LTX (weights, image, caches, scratch). Nothing exists outside git + HF.
+- **Original machine wiped** of everything LTX (weights, image, caches, scratch). The second QB2 that re-gated the
+  published package from scratch found and fixed the issues under "Go-live fixes" below; those changes are on the
+  branch and not yet in the published image (repackage pending sign-off).
 - Only p300x2 (2x2 mesh) is supported. p150 / p150x2 were not attempted: the bf16 DiT alone is ~22 GB per chip on 4 chips.
 
 ## Serving code
@@ -21,8 +23,8 @@ Profiles (`config_defaults.json`):
 
 | profile | what | measured (warm, with audio, HTTP job time) |
 | --- | --- | --- |
-| `p300x2` | upstream recipe: bf16, 8+3 steps, 1536x1024 default, duration head, seed 10, untraced, dynamic load + host offload | 1536x1024 auto 20.6-29 s; 1536x1024 5 s 30 s; 1080p 5 s 36 s; 720p 5 s 24 s; i2v 34-53 s |
-| `p300x2-fast` | bf8 DiT, 6+1 steps, everything resident, traced at 1280x704x121, 540p/720p only | 7.1 s t2v, 9.0 s i2v |
+| `p300x2` | upstream recipe: bf16, 8+3 steps, ancestral Euler on both stages, 1536x1024 default, duration head, seed 10, untraced, dynamic load + host offload | 1536x1024 auto 19-22 s; 1536x1024 5 s 28 s; 1080p 5 s 36 s; 720p 5 s 24 s; i2v 22-39 s |
+| `p300x2-fast` | bf8 DiT, 6+1 steps, everything resident, traced at 1280x704x121, which is the only canvas it accepts | 7.1 s t2v, 9.0 s i2v |
 
 Deviations from upstream `ltx_pipelines.distilled` (both from 4-chip memory):
 1. DiffVAE decoder only up to 1280x704x121 (`LTX25_DIFFVAE_MAX_VOLUME`); larger clips use the conv VAE.
@@ -33,11 +35,15 @@ Deviations from upstream `ltx_pipelines.distilled` (both from 4-chip memory):
 ```bash
 git clone -b raahem/ltx-2.5 <fork> && cd tt-metal && ./build_metal.sh && ./create_venv.sh
 hf auth login                      # Lightricks/LTX-2.5 is gated
+# Name the files positionally: `--include a b c` makes hf treat b and c as filenames and
+# silently drop the include filter, which skips the 42 GB DiT.
 hf download Lightricks/LTX-2.5 --revision 69ecadd4932572caf956135d41cbcdbd697aa442 \
-  --include "diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors" \
-  "text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors" "vae/*-bf16.safetensors" \
-  "latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors" \
-  "model_patches/ltx-2.5-duration-head-bf16.safetensors"
+  diffusion_models/ltx-2.5-22b-distilled-transformer-bf16.safetensors \
+  text_encoders/gemma4-12b-with-proj-ltx-2.5-bf16.safetensors \
+  vae/ltx-2.5-video-vae-bf16.safetensors vae/ltx-2.5-video-vae-conv-bf16.safetensors \
+  vae/ltx-2.5-audio-vae-bf16.safetensors \
+  latent_upscale_models/ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors \
+  model_patches/ltx-2.5-duration-head-bf16.safetensors
 ```
 
 - **Packaged server:** `tt-model serve raahemnabeel/ltx-2.5 [--profile p300x2-fast]` → `localhost:20000`.
@@ -48,23 +54,35 @@ hf download Lightricks/LTX-2.5 --revision 69ecadd4932572caf956135d41cbcdbd697aa4
 - **Pytest path:** `models/tt_dit/tests/models/ltx/test_pipeline_ltx25_distilled.py` (mesh param `qb2_2x2sp1tp0nl2_line_is_fsdp1`;
   `LTX_DYNAMIC_LOAD`, `LTX_IS_FSDP` overrides).
 
-Host needs: 1 GB hugepages, ~75 GB disk for weights, ~110 GB host RAM (host offload keeps paged weights in RAM).
+Host needs: 1 GB hugepages, ~75 GB disk for weights, ~125 GB host RAM (host offload keeps paged weights in RAM).
 Run without `TT_DIT_CACHE_DIR` unless disk is plentiful (converted cache ~70 GB).
 
-## Next step: quality evaluation (not done)
+## Go-live fixes (2026-12-02/03, second QB2)
 
-The card has no end-to-end quality numbers. Target what `jashansinghTT/minimax-h3-blackhole` publishes:
-video PCC and audio PCC vs the PyTorch reference, CLIP score (mean over ~5 prompts), first-frame fidelity for i2v.
+- **Shape-bank host-RAM leak**: every canvas/length kept its upsampler + conv decoder (and host copies) forever, also
+  pinned via ever-growing coresident-exclusion sets. Now LRU (`LTX_SHAPE_BANK_MAX`, default 2) plus the pinned
+  boot-warmed shapes; stale modules are pruned from the exclusion sets. Server RSS levels off at ~120 GB.
+- **Device DRAM leak -> OOM**: DiffVAE instance plan/RoPE caches, NA gather indices and the audio zero / tril caches
+  grew per canvas (only the module-level plan cache was cleared). Dropped on shape change under dynamic load. Not per
+  job: that cost ~11 s at 720p and, for the CCL buffers, broke byte-reproducibility.
+- **One DRAM OOM killed the engine**: it now pages everything off, retries once, and keeps serving.
+- **Upstream recipe drift**: ltx-pipelines >= 1.4 samples both distilled stages with ancestral Euler (stage 2 at
+  seed + 20000). `LTX25_S2_ANCESTRAL=1` in `p300x2`. A/B: CLIP 30.8 vs 31.2 (5 prompts), visually indistinguishable.
+- **Fast profile, pre-existing**: the first I2V after an off-canvas request (+ the trace re-capture after it) decoded
+  to noise, from identical latents, and corrupted the traced gens after it. Not root-caused (it behaves like a
+  placement bug: an earlier I2V's leaked conditioning cache masked it). Contained by restricting `p300x2-fast` to its
+  traced canvas (`only_shape`); everything else is refused with a pointer to the default profile.
+- **First-boot compile of every auto length** (`precompile: true`, 13 lengths at 1536x1024) with markers under
+  `TT_METAL_CACHE/ltx25-precompiled/<ttnn version>/<profile>/` so later boots skip it.
+- `LTX_API_KEY`, per-job memory line in the log, `runtime.lock` pinned to the published lock.
 
-Plan:
-1. Install upstream reference (`ltx_core` / `ltx_pipelines` from github.com/Lightricks/LTX-2) in a separate venv.
-2. Fix prompt, seed and *initial noise*: dump the TT pipeline's stage-1/stage-2 noise and prompt embeddings
-   (or feed the same torch-generated noise to both) so the comparison is deterministic.
-3. Run the reference on CPU (fp32 or bf16) for small shapes first — e.g. 768x512 output, 33-49 frames — 22B on CPU is
-   hours per clip. Compare per stage: Gemma embeddings, stage-1 latents, upsampled latents, stage-2 latents, decoded
-   frames, audio. Then end-to-end PCC.
-4. CLIP score (e.g. open_clip ViT-L/14, mean over sampled frames) on 5 prompts for `p300x2` and `p300x2-fast`.
-5. Add an `eval` table to `tt-model.yaml` card `performance`, repackage, push.
+## Quality evaluation (done)
+
+Tools in `models/tt_dit/tests/models/ltx/qb2_tools/` (README has the parity recipe): `quality_eval.py` (CLIP,
+first/last-frame fidelity), `run_ref.py` (upstream CPU reference with noise record/inject, per-step dumps, fp32 DiT),
+`ref_parity.py`. Numbers are on the card. Key result: against an fp32-DiT reference with the same noise, TT frames
+are at PCC 0.934 / 22.4 dB while upstream's own bf16 run is at 0.840 / 18.5 dB; teacher-forced per step the DiT
+matches at >= 0.9956. Video PCC end to end is bounded by the sampler's sensitivity, not by the port.
 
 ## Traps already hit (don't re-debug)
 
@@ -80,3 +98,6 @@ Plan:
   (`qb2_tools/emit_*.py` apply the caps; raw sweeps in `qb2_tools/sweeps/`).
 - Container exit 139 on stop (UMD mutex EPERM) → `atexit` `os._exit(0)` in app.py.
 - JIT cache + sweeps fill disk fast; `~/.cache/tt-metal-cache` is safe to clear.
+- Traced static profile: do not free tensors a captured trace may hold (e.g. the audio zero cache) on shape change.
+- Reproducibility checks: compare back-to-back repeats *and* a repeat after canvas churn. Reallocating the CCL /
+  fused-norm buffers every job broke even back-to-back repeats (PCC 0.9999 drift).

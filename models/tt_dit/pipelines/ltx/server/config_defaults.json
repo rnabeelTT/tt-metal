@@ -17,7 +17,7 @@
       "l1_small_size": 65536,
       "trace_region_size": 0,
       "decoder": "diffvae",
-      "precision": "bf16 DiT, HiFi2; 8+3 steps",
+      "precision": "bf16 DiT, HiFi2; 8+3 steps, ancestral Euler on both stages (upstream 1.4+)",
       "tiers": [
         "540p",
         "720p",
@@ -56,8 +56,10 @@
       ],
       "env": {
         "LTX_QUALITY": "high",
-        "LTX_ENCODER_FSDP": "1"
-      }
+        "LTX_ENCODER_FSDP": "1",
+        "LTX25_S2_ANCESTRAL": "1"
+      },
+      "precompile": true
     },
     "p300x2-fast": {
       "mesh": "2x2",
@@ -73,13 +75,11 @@
       "decoder": "conv",
       "precision": "bf8 DiT linears, LoFi; 6+1 steps",
       "tiers": [
-        "540p",
         "720p"
       ],
       "default_tier": "720p",
       "default_frames": 121,
       "max_frames": {
-        "540p": 241,
         "720p": 121
       },
       "warm_shapes": [
@@ -94,7 +94,12 @@
         "LTX_ENCODER_FSDP": "1"
       },
       "default_aspect": "16:9",
-      "auto_duration": false
+      "auto_duration": false,
+      "only_shape": {
+        "width": 1280,
+        "height": 704,
+        "num_frames": 121
+      }
     }
   }
 }

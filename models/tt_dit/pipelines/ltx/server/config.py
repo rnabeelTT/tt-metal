@@ -173,6 +173,30 @@ class ServerConfig:
         return list(self.record.get("warm_shapes", []))
 
     @property
+    def precompile_shapes(self) -> list[dict]:
+        """Shapes compiled on the first boot after the warm shapes (see LTXEngine._precompile_shape): every length
+        the duration head can pick at the default canvas, then the profile's listed extras. Later boots skip
+        them (markers beside the persistent kernel cache)."""
+        if not self.record.get("precompile", False):
+            return []
+        shapes: list[dict] = []
+        warm = {(s["width"], s["height"], s["num_frames"]) for s in self.warm_shapes}
+        if self.warm_shapes and self.record.get("auto_duration", True):
+            w, h = self.warm_shapes[0]["width"], self.warm_shapes[0]["height"]
+            lo = int(AUTO_MIN_SECONDS * FPS)
+            lo = ((lo - 1) // 8 + (1 if (lo - 1) % 8 else 0)) * 8 + 1  # snap up onto 8k+1, as the duration head does
+            hi = min(self.max_frames.get(self.default_tier, self.default_frames), int(AUTO_MAX_SECONDS * FPS))
+            shapes += [{"width": w, "height": h, "num_frames": f} for f in range(lo, hi + 1, 8)]
+        shapes += list(self.record.get("precompile_shapes", []))
+        seen, out = set(warm), []
+        for s in shapes:
+            key = (s["width"], s["height"], s["num_frames"])
+            if key not in seen:
+                seen.add(key)
+                out.append(s)
+        return out
+
+    @property
     def capabilities(self) -> dict:
         return {
             "model": self.model_id,

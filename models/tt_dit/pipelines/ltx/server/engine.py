@@ -209,6 +209,14 @@ def normalize(req: GenerationRequest, cfg: ServerConfig) -> NormalizedRequest:
         raise ValueError("mode t2va takes no images")
     if mode != "t2va" and not images:
         raise ValueError(f"mode {mode} needs at least one image")
+    only = cfg.record.get("only_shape")
+    if only and (width, height, num_frames) != (only["width"], only["height"], only["num_frames"]):
+        # The traced profile serves one canvas and length. Others ran eager there, and an off-canvas request
+        # left the next image-conditioned one decoding to noise (and the traced gens after it corrupted).
+        raise ValueError(
+            f"profile {cfg.profile} serves {only['width']}x{only['height']} at {only['num_frames']} frames "
+            f"({only['num_frames'] / FPS:.2f} s) only; serve the default profile for other canvases or lengths"
+        )
     seed = req.seed if req.seed is not None else DEFAULT_SEED
     return NormalizedRequest(
         prompt=req.prompt.strip(),
@@ -412,6 +420,8 @@ class LTXEngine:
             diffusion_decoder=diffvae,
             diffvae_options=diffvae_options,
         )
+        # The warmed shapes stay stashed for the server's life; others are bounded by LTX_SHAPE_BANK_MAX.
+        self.pipeline.pinned_shapes = {(s["num_frames"], s["height"], s["width"]) for s in cfg.warm_shapes or []}
         self.boot_s["build_s"] = round(time.time() - t0, 1)
         self.log(f"pipeline built in {self.boot_s['build_s']} s")
 
@@ -439,6 +449,13 @@ class LTXEngine:
                 self.log(f"re-captured the traces beside the DiffVAE plan cache in {time.time() - t_r:.1f} s")
             self.boot_s["warmup_s"] = round(time.time() - t0, 1)
             self.log(f"Warm up complete in {self.boot_s['warmup_s']} s")
+            pending = self._pending_precompile()
+            if pending:
+                t0 = time.time()
+                self.log(f"first boot: compiling {len(pending)} more length(s) the duration head can pick")
+                for shape in pending:
+                    self._precompile_shape(shape)
+                self.boot_s["precompile_s"] = round(time.time() - t0, 1)
         self.boot_s["total_s"] = round(time.time() - self.started, 1)
 
     # ---------------------------------------------------------------- worker
@@ -463,6 +480,52 @@ class LTXEngine:
                 self._fail_pending(f"engine is down: {self.dead}")
                 break
         self._close_mesh()
+
+    # ---------------------------------------------------------------- first-boot precompile
+    def _precompile_marker(self, shape: dict) -> Path | None:
+        """Marker for a shape whose kernels are in the persistent JIT cache (TT_METAL_CACHE, which tt-model
+        mounts), keyed by the ttnn build so a new image compiles again. None when that cache is not set."""
+        root = os.environ.get("TT_METAL_CACHE")
+        if not root:
+            return None
+        import ttnn
+
+        version = getattr(ttnn, "__version__", "unknown")
+        name = f"{shape['width']}x{shape['height']}x{shape['num_frames']}"
+        return Path(root) / "ltx25-precompiled" / version / self.cfg.profile / name
+
+    def _pending_precompile(self) -> list[dict]:
+        pending = []
+        for shape in self.cfg.precompile_shapes:
+            marker = self._precompile_marker(shape)
+            if marker is not None and not marker.exists():
+                pending.append(shape)
+        return pending
+
+    def _precompile_shape(self, shape: dict) -> None:
+        """Compile one shape with a throwaway generation and mark it done, so later boots skip it. Errors
+        propagate: boot fails loudly rather than serving with a half-compiled set."""
+        req = NormalizedRequest(
+            prompt=self.cfg.warmup_prompt,
+            width=shape["width"],
+            height=shape["height"],
+            num_frames=shape["num_frames"],
+            seed=0,
+            mode="t2va",
+        )
+        job = Job(req=req)
+        t0 = time.time()
+        try:
+            self._generate(req, job)
+        finally:
+            (Path(self.cfg.out_dir) / f"{job.id}.mp4").unlink(missing_ok=True)
+        marker = self._precompile_marker(shape)
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        self.log(
+            f"compiled {shape['width']}x{shape['height']}x{shape['num_frames']} in {time.time() - t0:.0f} s; "
+            f"{self._memory_report()}"
+        )
 
     def _fail_pending(self, detail: str) -> None:
         while True:
@@ -508,6 +571,9 @@ class LTXEngine:
                     raise ValueError(f"image position {frame} is past the predicted clip ({req.num_frames} frames)")
             self.log(f"{job.id}: duration head picked {req.num_frames} frames ({req.num_frames / FPS:.2f} s)")
         req.images = [(raw, req.num_frames - 1 if frame < 0 else frame, st) for raw, frame, st in req.images]
+        # The pipeline memoizes conditioning latents by image path; job images get unique temp paths, so the
+        # entries never hit again and would accumulate for the server's life.
+        getattr(self.pipeline, "_i2v_cond_cache", {}).clear()
         images = self._write_images(req, job) if req.images else None
         # Traces hold the warmed shape only. Anything else -- another canvas or length, or the per-token
         # i2v graph -- runs eager, which is byte-identical: capturing outside warmup would compile inside
@@ -571,7 +637,13 @@ class LTXEngine:
         job.started_at = time.time()
         self.log(f"{job.id}: start {json.dumps({k: v for k, v in job.req.as_dict().items() if k != 'prompt'})}")
         try:
-            job.result = self._generate(job.req, job)
+            try:
+                job.result = self._generate(job.req, job)
+            except Exception as exc:  # noqa: BLE001
+                if not (_is_dram_oom(str(exc)) and self._recover_from_oom(job)):
+                    raise
+                self.log(f"{job.id}: retrying once after freeing device memory")
+                job.result = self._generate(job.req, job)
             self.served += 1
             self._finish(job, "completed")
             self.log(f"{job.id}: completed in {job.elapsed_s} s")
@@ -583,12 +655,61 @@ class LTXEngine:
             job.error = detail
             self.log(f"{job.id}: failed:\n{traceback.format_exc()}")
             self._finish(job, "failed")
-            if _is_device_fault(detail):
+            # A DRAM allocation failure is raised before anything is enqueued, so the device is consistent:
+            # free memory and keep serving. Anything else device-side (hang, timeout, fabric) is fatal.
+            if _is_dram_oom(detail):
+                if not self._recover_from_oom(job):
+                    self.dead = detail
+            elif _is_device_fault(detail):
                 self.dead = detail
         finally:
             with self._lock:
                 self._current = None
             self._prune_outputs()
+            if self.mesh_device is not None:
+                self.log(f"{job.id}: memory after job: {self._memory_report()}")
+
+    def _recover_from_oom(self, job: Job) -> bool:
+        """Page everything off the chips after a DRAM out-of-memory. Only under dynamic load, where every
+        module reloads on demand; a static (traced) profile keeps its weights where the traces baked them."""
+        if not self.cfg.record.get("dynamic_load") or not hasattr(self.pipeline, "release_device_memory"):
+            return False
+        self.log(f"{job.id}: DRAM out of memory; {self._memory_report()}")
+        try:
+            self.pipeline.release_device_memory()
+        except Exception:  # noqa: BLE001
+            self.log(f"{job.id}: freeing device memory failed:\n{traceback.format_exc()}")
+            return False
+        self._traces_dirty = bool(self.cfg.record.get("traced"))  # captures point at the freed buffers
+        self.log(f"{job.id}: freed device memory; {self._memory_report()}")
+        return True
+
+    def _memory_report(self) -> str:
+        """One line of DRAM / host RSS / device-resident modules, logged after every job."""
+        parts = []
+        try:
+            import ttnn
+
+            view = ttnn.get_memory_view(self.mesh_device, ttnn.BufferType.DRAM)
+            gib = view.num_banks / 2**30
+            parts.append(
+                f"DRAM {view.total_bytes_allocated_per_bank * gib:.2f}/{view.total_bytes_per_bank * gib:.2f} GiB per chip, "
+                f"largest free {view.largest_contiguous_bytes_free_per_bank * gib:.2f} GiB"
+            )
+        except Exception as exc:  # noqa: BLE001
+            parts.append(f"DRAM n/a ({exc})")
+        try:
+            rss = next(l for l in Path("/proc/self/status").read_text().splitlines() if l.startswith("VmRSS"))
+            parts.append(f"host RSS {int(rss.split()[1]) / 2**20:.1f} GiB")
+        except Exception:  # noqa: BLE001
+            pass
+        report = getattr(self.pipeline, "residency_report", None)
+        if report is not None:
+            try:
+                parts.append(report())
+            except Exception as exc:  # noqa: BLE001
+                parts.append(f"residency n/a ({exc})")
+        return "; ".join(parts)
 
     def _prune_outputs(self) -> None:
         clips = sorted(Path(self.cfg.out_dir).glob("vid_*.mp4"), key=lambda p: p.stat().st_mtime)
@@ -663,6 +784,10 @@ class LTXEngine:
             "uptime_s": round(time.time() - self.started, 1),
             "boot_s": self.boot_s,
         }
+
+
+def _is_dram_oom(detail: str) -> bool:
+    return "Out of Memory" in detail and "DRAM buffer" in detail
 
 
 def _is_device_fault(detail: str) -> bool:

@@ -19,9 +19,9 @@ in; I2V and DFR are out of scope until T2V is solid.
 | Conv video VAE | Loader accepts monolith `vae.decoder.*` and bare `decoder.*` / PCS; prefer `*-conv-bf16` (gated HF — falls back to 2.3 monolith) |
 | Transformer config flags | `ff_bias` auto-detected from checkpoint; keyframes abs-pos dropped on load (DFR later) |
 | Audio VAE | Split `*-audio-vae-bf16` wired (decoder + vocoder prefixes match loader) |
-| Duration head | Not started, optional |
-| DiffVAE video decoder | Decodes latent to pixels on device, PCC 99.99 % vs upstream on shipped weights; **not yet wired into the pipeline**, and untested above 768×512 |
-| I2V / DFR | Deferred |
+| Duration head | Done — `models/duration_head_ltx.py`, matches upstream exactly; the server uses it for auto length |
+| DiffVAE video decoder | Wired: decodes clips up to 1280×704×121 on a QB2 (`LTX25_DIFFVAE_MAX_VOLUME`); larger clips use the conv decoder |
+| I2V / keyframes | Done — first, last and interior frames (`image_prompts`), CRF 18 like upstream |
 
 ## Structure
 
@@ -159,12 +159,12 @@ Two tokenizer traps:
 |---|---|---|
 | Pipelines + split loading | Landed | Paths, Gemma-4, generate; smoke on 4×8 (`4x8sp1tp0nl2_ring_is_fsdp0`). |
 | Stage-1 ancestral Euler | Landed | On-device ttnn math; host only draws seeded noise (`seed+10000`) and uploads. |
-| Video decode is 2.3-era | Decoder built, not yet wired | The pipeline still calls the 2.3 monolith's conv decoder. Safe for correctness — the shipped 2.5 VAE's 84 encoder tensors and both `per_channel_statistics` are **byte-identical** to 2.3's, so the latent space is unchanged — but it forgoes 2.5's decode quality. The distilled recipe on the model card passes `--video-vae-path .../ltx-2.5-video-vae-bf16.safetensors`, the **DiffVAE**, and never lists `*-conv-bf16` (which is why the local mirror lacks it): the gated conv file was never the target. That decoder now exists on device (see [DiffVAE](#diffvae-video-decoder)); what remains is pipeline wiring and resolutions above 768×512. Do not load DiffVAE weights into the conv decoder: different architectures. |
+| Video decode | Landed | DiffVAE up to 1280×704×121 on a QB2, the 2.5 conv decoder above that. *Earlier note, kept for the history:* the pipeline used to call the 2.3 monolith's conv decoder. Safe for correctness — the shipped 2.5 VAE's 84 encoder tensors and both `per_channel_statistics` are **byte-identical** to 2.3's, so the latent space is unchanged — but it forgoes 2.5's decode quality. The distilled recipe on the model card passes `--video-vae-path .../ltx-2.5-video-vae-bf16.safetensors`, the **DiffVAE**, and never lists `*-conv-bf16` (which is why the local mirror lacks it): the gated conv file was never the target. That decoder now exists on device (see [DiffVAE](#diffvae-video-decoder)); what remains is pipeline wiring and resolutions above 768×512. Do not load DiffVAE weights into the conv decoder: different architectures. |
 | Transformer `ff_bias` | Landed | Auto from checkpoint metadata. |
 | Audio VAE | Landed | Split file loads on device; all 1329 tensors (`audio_vae.*` + `vocoder.*`) byte-identical to 2.3. |
 | Spatial upsampler | Landed | 2.5 spatial-x2 path; all 72 tensors byte-identical to 2.3. |
-| Duration head | Optional | Empty in shipped config. |
-| I2V CRF 18 / DiffVAE / DFR / keyframes | Deferred | Not needed for distilled T2V. |
+| Duration head | Landed | `model_patches/ltx-2.5-duration-head-bf16.safetensors`; drives the server's auto length. |
+| I2V CRF 18 / DiffVAE / keyframes | Landed | DFR is not ported. |
 
 Weight-level diff of the shipped files: the only genuinely new 2.5 weights on the distilled T2V
 path are the **DiT** and the **Gemma-4 text encoder + projection**. Video-VAE encoder, latent
@@ -309,7 +309,7 @@ a silent error is possible: RoPE and pixel shuffle are exact to 0.0, plan geomet
 
 ### Remaining
 
-Not wired into the pipeline yet, and untested above 768×512. Full res is 3.26 M stage-5 sites
+*Superseded:* the DiffVAE is now wired and validated up to 1280×704×121 on a QB2; the notes below are the original planning. Full res is 3.26 M stage-5 sites
 (vs 614 k at 768×512); memory has scaled without trouble so far, which is worth confirming
 before building tiling, because upstream's halos are punishing: tiling happens on the stage-4
 input grid — full res `(21, 136, 240)` — with a one-sided halo of **(22, 24, 24)** (stage-4

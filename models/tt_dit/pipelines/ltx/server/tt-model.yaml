@@ -33,6 +33,8 @@ source:
 runtime:
   app: models.tt_dit.pipelines.ltx.server.app:app
   mesh_shape_env: LTX_MESH_SHAPE
+  # The published image's resolved set, pinned so a repackage installs the same versions (no re-resolve drift).
+  lock: requirements.lock
   packages:
     - "fastapi>=0.115,<1"
     - "uvicorn[standard]>=0.30"
@@ -68,7 +70,7 @@ serve_profiles:
     hardware: p300x2
     mesh_device: QB2
   - name: p300x2-fast
-    description: QuietBox 2, bf8 DiT linears, 6+1 steps, every model resident; ~2.5x faster, slightly softer.
+    description: QuietBox 2, bf8 DiT linears, 6+1 steps, every model resident, traced at 1280x704 x 5 s (its only canvas); ~3x faster, slightly softer.
     hardware: p300x2
     mesh_device: QB2
     env:
@@ -92,8 +94,9 @@ card:
     synchronised stereo soundtrack from a text prompt, optionally conditioned on a first frame, a last frame or
     interior keyframes. Everything runs on device: the Gemma-4 12B text encoder, the two-stage DiT (half-resolution
     denoise, 2x latent upsample, full-resolution refine), the DiffVAE or conv video decoder and the audio VAE + vocoder.
-    The default profile follows upstream's `ltx_pipelines.distilled` recipe: 1536x1024 output, the distilled 8+3-step
-    schedule with the stage-1 ancestral sampler, the duration head choosing the clip length, seed 10, 24 fps.
+    The default profile follows upstream's `ltx_pipelines.distilled` recipe (ltx-pipelines 1.4 and later): 1536x1024
+    output, the distilled 8+3-step schedule with the ancestral Euler sampler on both stages, the duration head choosing
+    the clip length, seed 10, 24 fps.
   architecture: 48-block AV DiT (4096 hidden, 32 heads), Gemma-4 12B text encoder, DiffVAE / causal conv video decoder, mel VAE + BWE vocoder, duration head
   status: Experimental community bring-up
   intended_use: >
@@ -104,7 +107,9 @@ card:
   prerequisites: |
     - 1 GB hugepages mounted at `/dev/hugepages-1G`
     - About 75 GB of disk for the weights (seven files of the `Lightricks/LTX-2.5` repo, which is gated: accept its licence on the Hub and log in with `hf auth login` first)
-    - About 90 GB of host RAM: weights that are paged off the chips between stages are kept in RAM, not on disk
+    - About 30 GB more for the compiled-kernel cache the first boot builds (kept, so later boots take ~4.5 min)
+    - About 125 GB of host RAM for the default profile: weights paged off the chips between stages are kept in RAM,
+      not on disk (the server process measured ~105 GB at ready and levels off at ~120 GB as it serves several canvases)
   quickstart: |
     ### Try it
     ```bash
@@ -117,11 +122,13 @@ card:
     ```
     That request uses upstream's defaults: 1536x1024, the length picked by the duration head, seed 10.
     Image-to-video: add `"image": "<base64 PNG/JPEG>"` (the first frame), or `"image_prompts": [{"image": "...", "position": "first"|"last"|<frame>, "strength": 1.0}]`
-    for a last frame or interior keyframes. Faster bf8 profile (720p): `tt-model serve raahemnabeel/ltx-2.5 --profile p300x2-fast`.
+    for a last frame or interior keyframes. Faster bf8 profile (1280x704, 5 s only): `tt-model serve raahemnabeel/ltx-2.5 --profile p300x2-fast`.
   usage: |
     `POST /v1/videos/generations` returns **202** and a job; poll `GET /v1/videos/generations/{id}` until `status` is
     `completed`, then fetch the mp4 from `GET /v1/videos/generations/{id}/download`. `DELETE` on the job cancels it
-    while queued. `GET /v1/capabilities` lists the canvases and limits; `GET /v1/health` reports readiness.
+    while queued (a running job finishes). `GET /v1/capabilities` lists the canvases and limits; `GET /v1/health`
+    reports readiness. Set `LTX_API_KEY` in the server's environment to require `Authorization: Bearer <key>` on every
+    endpoint except the health checks.
 
     | field | meaning | default (`p300x2`) |
     | --- | --- | --- |
@@ -136,34 +143,57 @@ card:
     540p. Clips up to 1280x704x121 decode with the DiffVAE (upstream's decoder); larger ones with the conv VAE, the
     lighter decoder Lightricks ships for the same latents, because the DiffVAE does not fit four chips above that.
   performance: |
-    Measured end to end through this package's own server on a QuietBox 2 (2x p300c), warm, with audio. Request = the
-    HTTP job time for a new prompt, including the text encode and the duration head.
+    Measured end to end through this package's server on a QuietBox 2 (2x p300c), warm, with audio. Request = the HTTP
+    job time for a new prompt, including the text encode and the duration head.
 
     | profile | canvas, length | text-to-video | image-to-video |
     | --- | --- | --- | --- |
-    | `p300x2` (default, bf16 8+3) | 1536x1024, duration head (3.4 s) | 20.6-29 s | 34-53 s |
-    | `p300x2` | 1536x1024, 5 s | 30 s | |
+    | `p300x2` (default, bf16 8+3) | 1536x1024, duration head (2.7-4.4 s) | 19-22 s at the warmed lengths, 30-40 s otherwise | 22-39 s |
+    | `p300x2` | 1536x1024, 5 s | 28 s | |
     | `p300x2` | 1920x1088, 5 s | 36 s | |
     | `p300x2` | 1280x704, 5 s (DiffVAE decode) | 24 s | |
+    | `p300x2` | 960x576, 10 s | 52 s | |
     | `p300x2-fast` (bf8 6+1, everything resident) | 1280x704, 5 s | 7.1 s | 9.0 s |
 
-    Conv3d and matmul blockings are swept for the 2x2 mesh at 720p, 1536x1024 and 1080p. The first request at a new
-    canvas or length compiles its kernels (about 1-3 min, cached on disk afterwards); the boot warmup pre-compiles the
-    default canvas at 65, 81, 97 and 121 frames. Boot: ~8 min the first time, ~5 min later.
+    Boot: about 39 min the first time on a machine (kernel compile, including every length the duration head can pick
+    at 1536x1024), about 4.5 min after that. The first request at another canvas or length compiles its kernels once
+    (1-3 min, cached on disk afterwards). A canvas the server has not served recently also rebuilds its upsampler and
+    decoder (10-15 s, see Limitations).
 
-    Quality was checked by eye on a set of prompts and by component tests: the duration head matches upstream exactly,
-    the swept VAE conv blockings match the reference blocking at PCC >= 0.9999, and every output is bit-reproducible
-    for a given seed and profile. No VBench / CLIP numbers are published yet.
+    | eval | `p300x2` | `p300x2-fast` | samples |
+    | --- | --- | --- | --- |
+    | CLIP score (ViT-B/32 x100, mean of 8 frames) | 30.8 | 30.8 | 5 prompts |
+    | First-frame fidelity, image-to-video (PCC / PSNR vs the image) | 0.9986 / 37.2 dB | 0.9993 / 36.7 dB | 5 / 1 images |
+    | Last-frame fidelity (PCC / PSNR) | 0.991-0.998 / 29.9-32.8 dB | 0.996 / 36.1 dB | 2 / 1 images |
+    | Video PCC vs PyTorch reference | 0.934 (22.4 dB) | | 768x512x41 |
+    | Audio log-mel PCC vs PyTorch reference | 0.990 | | 768x512x41 |
+
+    The reference is upstream `ltx_pipelines.distilled` on CPU with the DiT in fp32, fed the same noise draws, both
+    sides decoding with the conv VAE. For scale, upstream's own bf16 run lands at 0.840 (18.5 dB) video PCC and 0.994
+    log-mel against the same reference: the distilled ancestral sampler amplifies small numeric differences over its 11
+    steps. Step by step, given the reference's input at each step, the TT DiT matches the reference's output at
+    PCC >= 0.9956 (video) and >= 0.9997 (audio), and the decoders reproduce the reference's frames at 0.9994 (42.5 dB)
+    from matching latents. Every output is byte-reproducible for a given request, seed and profile.
+
   limitations: |
-    - **One request at a time.** `LTX_MAX_QUEUE` (default 4) bounds the queue; a fuller one returns 429.
+    - **One request at a time.** `LTX_MAX_QUEUE` (default 4, counting the running job) bounds the queue; a fuller one
+      returns 429.
     - **The DiffVAE only fits up to 1280x704x121** on four chips; larger clips decode with the conv VAE.
-    - **The fast profile serves 540p and 720p only**, with everything resident on the chips. It is traced at 1280x704
-      x121 and defaults to 5 s rather than the duration head; other shapes run untraced and cost a ~30 s re-capture after.
+    - **The fast profile serves 1280x704 at 5 s only** (text and image conditioning). It is traced at that shape; other
+      canvases and lengths are refused with a pointer to the default profile. An image-conditioned request runs
+      untraced, so the next text-only request re-captures the traces first (~26 s once).
     - **Distilled model only**: no CFG/negative prompt, no Pro checkpoint, no IC-LoRAs, no temporal upscaler, and the
       duration head is capped at 5 s (10 s at 540p) rather than upstream's 20 s.
     - **Only the QuietBox 2 (p300x2) is supported.** The bf16 DiT alone is 22 GB per chip on four chips; one- and
       two-chip boards are not served by this package.
+    - **Host RAM per canvas.** Each canvas/length keeps its upsampler and decoder in host RAM (~11 GB at 1536x1024).
+      The boot-warmed default lengths and the two most recently used other canvases are kept (`LTX_SHAPE_BANK_MAX`);
+      an older one is rebuilt from the checkpoint when it returns (10-15 s).
+    - The two profiles use different precisions and schedules, so the same prompt and seed give different clips across
+      profiles. Pin the profile if you pin output bytes.
+    - Audio level depends on the prompt: describe the sound, or quiet scenes come out near silent.
     - Every boot converts the checkpoint (~2 min) rather than keeping a ~70 GB converted-weight cache on disk.
+
   licensing: >
     Model weights are under the LTX-2.x Community License (free for commercial use under $10M annual revenue; see the
     weights repo). This package only points at the weights and does not redistribute them. The TTNN port and the

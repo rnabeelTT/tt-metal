@@ -200,12 +200,33 @@ def build_conditioning_tensors(conds, latent_frames, latent_h, latent_w, in_chan
 # cheap, a missed corruption costs us the next occurrence.
 WHITENESS_WARN_THRESHOLD = 0.85
 
-# LTX-2.5+ distilled stage 1 uses ancestral Euler (eta=1, s_noise=1). Stage 2 stays deterministic —
-# its 3-step schedule is too short to clear freshly injected noise. Seed offset keeps the loop's
-# first randn distinct from the initial GaussianNoiser draw (same shape/dtype/seed would collide).
+# LTX-2.5+ distilled stage 1 uses ancestral Euler (eta=1, s_noise=1). Stage 2 stays deterministic by
+# default; upstream runs it ancestral too (LTX25_S2_ANCESTRAL=1 opts in). Seed offsets keep each
+# loop's first randn distinct from the initial GaussianNoiser draw (same shape/dtype/seed would collide).
 ANCESTRAL_ETA = 1.0
 ANCESTRAL_S_NOISE = 1.0
 ANCESTRAL_NOISE_SEED_OFFSET = 10000
+ANCESTRAL_S2_NOISE_SEED_OFFSET = 20000
+
+_DEBUG_NOISE: tuple[str, dict] | None = None
+
+
+def _debug_noise(label: str) -> torch.Tensor | None:
+    """Parity debugging only: ``LTX_DEBUG_NOISE_FILE`` names a safetensors file of upstream noise draws keyed as
+    ``stage{1,2}.init.{video,audio}`` / ``stage{1,2}.ancestral.step{i}.{video,audio}`` (patchified (1, N_real, C),
+    as recorded by the CPU reference). Returns the draw for ``label``, or None when the variable is unset."""
+    path = os.environ.get("LTX_DEBUG_NOISE_FILE", "")
+    if not path:
+        return None
+    global _DEBUG_NOISE  # noqa: PLW0603
+    if _DEBUG_NOISE is None or _DEBUG_NOISE[0] != path:
+        from safetensors.torch import load_file
+
+        _DEBUG_NOISE = (path, load_file(path))
+    if label not in _DEBUG_NOISE[1]:
+        raise KeyError(f"LTX_DEBUG_NOISE_FILE {path} has no draw {label!r}")
+    logger.info(f"LTX_DEBUG_NOISE_FILE: using upstream draw {label} {tuple(_DEBUG_NOISE[1][label].shape)}")
+    return _DEBUG_NOISE[1][label]
 
 
 def _euler_ancestral_step(
@@ -1558,6 +1579,11 @@ class LTXDistilledPipeline(LTXPipeline):
                 noise_v, noise_a = self._seeded_noise(seed, v_shape, (B, audio_N_real, self.in_channels))
             else:
                 (noise_v,) = self._seeded_noise(seed, v_shape)
+            stage_tag = {"s1": "stage1", "s2": "stage2"}.get(trace_key)
+            if stage_tag and (injected := _debug_noise(f"{stage_tag}.init.video")) is not None:
+                noise_v = injected.to(noise_v.dtype).reshape(noise_v.shape)
+                if initial_audio_latent is None:
+                    noise_a = _debug_noise(f"{stage_tag}.init.audio").to(noise_a.dtype).reshape(noise_a.shape)
             video_lat_real = self._noise_video_latent(base_v, i2v.denoise_mask, sigmas[0], noise_v)
 
             if video_N > video_N_real:
@@ -1572,6 +1598,8 @@ class LTXDistilledPipeline(LTXPipeline):
             audio_lat[:, :audio_N_real, :] = initial_audio_latent[:, :audio_N_real, :].float()
             torch.manual_seed(seed + 1)
             noise_a = torch.randn_like(audio_lat)
+            if trace_key == "s2" and (injected := _debug_noise("stage2.init.audio")) is not None:
+                noise_a[:, :audio_N_real, :] = injected[0, :audio_N_real].float()
             audio_lat = audio_lat * (1 - sigmas[0]) + noise_a * sigmas[0]
         else:
             if noise_a is None:
@@ -1634,7 +1662,54 @@ class LTXDistilledPipeline(LTXPipeline):
         # Replays are CQ-ordered, so the host need not wait for one step before enqueuing the next;
         # LTX_STEP_SYNC=1 blocks on each replay so STEP_MS reports device step time.
         step_sync = _env_on("LTX_STEP_SYNC")
+        step_dump = os.environ.get("LTX_DUMP_STEPS", "").strip()
+
+        def _dump_step(tag: str) -> None:
+            """Parity debugging (LTX_DUMP_STEPS=<dir>): the running latents on host, SP-pad stripped."""
+            from safetensors.torch import save_file
+
+            v = LTXTransformerModel.device_to_host(
+                state.tt_video_lat,
+                ccl_manager=self.ccl_manager,
+                parallel_config=self.parallel_config,
+                sp_already_gathered=False,
+                tp_already_gathered=True,
+            ).squeeze(0)[:, :video_N_real, :]
+            a = LTXTransformerModel.device_to_host(
+                state.tt_audio_lat,
+                ccl_manager=self.ccl_manager,
+                parallel_config=self.parallel_config,
+                sp_already_gathered=False,
+                tp_already_gathered=True,
+            ).squeeze(0)[:, :audio_N_real, :]
+            os.makedirs(step_dump, exist_ok=True)
+            save_file(
+                {"video": v.float().contiguous(), "audio": a.float().contiguous(), "sigmas": sigmas.float()},
+                os.path.join(step_dump, f"{trace_key}_{tag}.safetensors"),
+            )
+
+        if step_dump:
+            _dump_step("init")
+        force_dir = os.environ.get("LTX_DEBUG_FORCE_XIN", "").strip()
+        force_on = bool(force_dir) and os.path.exists(os.path.join(force_dir, "ENABLE"))
         for step_idx in range(num_steps):
+            if force_on and trace_key in ("s1", "s2"):
+                # Parity debugging: teacher-force each step's input from the reference's per-step dump
+                # (stage{1,2}_step{i}.safetensors, x_in.video (1, N_real, C) / x_in.audio), so a step's
+                # output measures that step's model error alone.
+                from safetensors.torch import load_file as _load
+
+                ref = _load(os.path.join(force_dir, f"stage{trace_key[1]}_step{step_idx}.safetensors"))
+                fv = torch.zeros(B, video_N, self.in_channels)
+                fv[:, :video_N_real] = ref["x_in.video"][:, :video_N_real].float()
+                fa = torch.zeros(B, audio_N, self.in_channels)
+                fa[:, :audio_N_real] = ref["x_in.audio"][:, :audio_N_real].float()
+                state._tt_video_lat.update(
+                    fv.unsqueeze(0), traced, mesh_axes=[None, None, sp_axis, None], device=self.mesh_device
+                )
+                state._tt_audio_lat.update(
+                    fa.unsqueeze(0), traced, mesh_axes=[None, None, sp_axis, None], device=self.mesh_device
+                )
             _t_step = time.perf_counter()
             sigma = sigmas[step_idx].item()
             sigma_next = sigmas[step_idx + 1].item()
@@ -1729,6 +1804,12 @@ class LTXDistilledPipeline(LTXPipeline):
                 if sigma_next != 0.0:
                     noise_v = torch.randn(1, 1, video_N, self.in_channels, generator=ancestral_gen, dtype=torch.float32)
                     noise_a = torch.randn(1, 1, audio_N, self.in_channels, generator=ancestral_gen, dtype=torch.float32)
+                    stage_tag = {"s1": "stage1", "s2": "stage2"}.get(trace_key)
+                    if stage_tag and (inj_v := _debug_noise(f"{stage_tag}.ancestral.step{step_idx}.video")) is not None:
+                        noise_v[0, 0, :video_N_real] = inj_v[0, :video_N_real].float()
+                        noise_a[0, 0, :audio_N_real] = _debug_noise(f"{stage_tag}.ancestral.step{step_idx}.audio")[
+                            0, :audio_N_real
+                        ].float()
                     if video_N > video_N_real:
                         noise_v[:, :, video_N_real:, :] = 0.0
                     if audio_N > audio_N_real:
@@ -1792,6 +1873,8 @@ class LTXDistilledPipeline(LTXPipeline):
             logger.info(
                 f"  Step {step_idx + 1}/{num_steps}: σ {sigma:.4f} → {sigma_next:.4f} {_step_key}={_step_ms:.1f}"
             )
+            if step_dump:
+                _dump_step(f"step{step_idx}")
             if os.environ.get("LTX_DEBUG_STATS", "0") == "1":
                 # Device-0 shard only: enough to see whether the DiT's velocity or the running latent
                 # first leaves the finite range, without a mesh-wide gather inside the step loop.
@@ -2286,6 +2369,12 @@ class LTXDistilledPipeline(LTXPipeline):
                     s1_lat = cache[s1_key] = self.encode_image(img_s1)
                     full_lat = cache[full_key] = self.encode_image(img_full)
                     n_encoded += 1
+                    if cond_dump := os.environ.get("LTX_DUMP_COND", "").strip():
+                        # Parity debugging: the encoded conditioning latents, to tell an encoder fault from a denoise one.
+                        torch.save(
+                            {"s1": s1_lat.detach().float().cpu(), "full": full_lat.detach().float().cpu()}, cond_dump
+                        )
+                        logger.info(f"LTX_DUMP_COND: wrote the conditioning latents to {cond_dump}")
                 s1_conds.append((lat_idx, s1_lat, s1s))
                 full_conds.append((lat_idx, full_lat, s2s))
             if n_encoded:
@@ -2451,6 +2540,22 @@ class LTXDistilledPipeline(LTXPipeline):
             upsampled_flat = upsampled.permute(0, 2, 3, 4, 1).reshape(
                 1, latent_frames * (height // SPATIAL_COMPRESSION) * (width // SPATIAL_COMPRESSION), 128
             )
+            if stage_dump := os.environ.get("LTX_DUMP_STAGES", "").strip():
+                # Parity debugging: the inputs and outputs of stage 1 on host (needs LTX_DEVICE_RESIDENT=0).
+                def _host(t):
+                    return t.detach().float().cpu() if isinstance(t, torch.Tensor) else None
+
+                torch.save(
+                    {
+                        "v_embeds": _host(v_embeds),
+                        "a_embeds": _host(a_embeds),
+                        "s1_video": _host(s1_video),
+                        "s1_audio": _host(s1_audio),
+                        "upsampled": _host(upsampled_flat),
+                    },
+                    stage_dump,
+                )
+                logger.info(f"LTX_DUMP_STAGES: wrote stage-1 inputs/outputs to {stage_dump}")
         self._sync_for_stage_timing(device_resident)  # the eager transition is async; charge it here, not to stage 2
         t_upsample = time.time() - t0
         timings.append(("Latent upsample", t_upsample))
@@ -2612,6 +2717,9 @@ class LTXDistilledPipeline(LTXPipeline):
                 logger.info("LTX_VIDEO_ONLY=1: skipping audio decode (video pixels unaffected)")
             else:
                 audio_obj = self.decode_audio(s2_audio, num_frames_out, fps=fps)  # trim padded waveform to length
+                if audio_dump := os.environ.get("LTX_DUMP_AUDIO", "").strip():
+                    torch.save(audio_obj, audio_dump)  # parity debugging: the waveform before AAC
+                    logger.info(f"LTX_DUMP_AUDIO: wrote the decoded audio to {audio_dump}")
         except BaseException:
             if video_export is not None:
                 try:

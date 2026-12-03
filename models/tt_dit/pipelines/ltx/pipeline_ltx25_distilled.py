@@ -40,7 +40,12 @@ from ...utils.ltx import (
     default_ltx25_video_vae,
     ltx25_text_encoder_is_stale,
 )
-from .pipeline_ltx_distilled import LTXDistilledPipeline
+from .pipeline_ltx_distilled import (
+    ANCESTRAL_NOISE_SEED_OFFSET,
+    ANCESTRAL_S2_NOISE_SEED_OFFSET,
+    LTXDistilledPipeline,
+    _env_on,
+)
 
 # Image-conditioning codec round-trip CRF for 2.5 (2.3 uses 33).
 LTX25_IMAGE_CRF = int(os.environ.get("LTX25_IMAGE_CRF", "18"))
@@ -62,6 +67,22 @@ def _vae_header_config(path: str) -> dict:
         header_size = int.from_bytes(f.read(8), "little")
         header = json.loads(f.read(header_size))
     return json.loads(header.get("__metadata__", {}).get("config", "{}")).get("vae", {})
+
+
+def _ancestral_noise_seed(trace_key: str | None, seed: int, use_ancestral_sampler: bool) -> int | None:
+    """Ancestral Euler noise seed for this denoise pass, or ``None`` for plain Euler.
+
+    Upstream ``ltx_pipelines.distilled`` (since 1.4.0) samples both stages of a 2.5+ checkpoint with ancestral
+    Euler, stage 1 at seed + 10000 and stage 2 at seed + 20000. Stage 2 follows it under LTX25_S2_ANCESTRAL=1
+    (read per call; the server's default profile sets it), else plain Euler as in earlier releases.
+    """
+    if not use_ancestral_sampler:
+        return None
+    if trace_key == "s1":
+        return seed + ANCESTRAL_NOISE_SEED_OFFSET
+    if trace_key == "s2" and _env_on("LTX25_S2_ANCESTRAL"):
+        return seed + ANCESTRAL_S2_NOISE_SEED_OFFSET
+    return None
 
 
 class LTX25DistilledPipeline(LTXDistilledPipeline):
@@ -103,16 +124,14 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
         return LTXDistilledPipeline._load_conditioning_image(image_path, height, width, crf=crf)
 
     def _denoise_no_guidance(self, v_embeds, a_embeds, *, trace_key: str | None = None, seed: int = 10, **kwargs):
-        from .pipeline_ltx_distilled import ANCESTRAL_NOISE_SEED_OFFSET
-
-        ancestral = self.use_ancestral_sampler and trace_key == "s1"
+        noise_seed = _ancestral_noise_seed(trace_key, seed, self.use_ancestral_sampler)
         return super()._denoise_no_guidance(
             v_embeds,
             a_embeds,
             trace_key=trace_key,
             seed=seed,
-            ancestral=ancestral,
-            ancestral_noise_seed=(seed + ANCESTRAL_NOISE_SEED_OFFSET) if ancestral else None,
+            ancestral=noise_seed is not None,
+            ancestral_noise_seed=noise_seed,
             **kwargs,
         )
 
@@ -249,14 +268,25 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
         cur = (self._init_num_frames, self._init_height, self._init_width)
         if key == cur:
             return
-        bank = self.__dict__.setdefault("_shape_bank", {})
-        for module in (self.upsampler, self._conv_vae_decoder):
+        bank = self.__dict__.setdefault("_shape_bank", collections.OrderedDict())
+        outgoing = (self.upsampler, self._conv_vae_decoder)
+        for module in outgoing:
             if module is not None and module.is_loaded():
                 module.deallocate_weights()
+        incoming = bank.pop(key, None)
         bank[cur] = (self.upsampler, self._upsampler_nf, self._conv_vae_decoder, self._vae_decoder_nf)
+        # Each stashed pair keeps its host copy under TT_DIT_HOST_OFFLOAD (~11 GB per 1536x1024 shape): keep the
+        # pinned (boot-warmed) shapes plus the LTX_SHAPE_BANK_MAX most recent others; older ones are rebuilt from
+        # the checkpoint when they return.
+        keep = max(0, int(os.environ.get("LTX_SHAPE_BANK_MAX", "2")))
+        pinned = self.__dict__.get("pinned_shapes", set())
+        others = [k for k in bank if k not in pinned]
+        for old_key in others[: max(0, len(others) - keep)]:
+            del bank[old_key]
+            logger.info(f"LTX-2.5: dropped stashed shape {old_key} (LTX_SHAPE_BANK_MAX={keep})")
         self._init_num_frames, self._init_height, self._init_width = key
-        if key in bank:
-            self.upsampler, self._upsampler_nf, self._conv_vae_decoder, self._vae_decoder_nf = bank.pop(key)
+        if incoming is not None:
+            self.upsampler, self._upsampler_nf, self._conv_vae_decoder, self._vae_decoder_nf = incoming
         else:
             self.upsampler = self._new_upsampler(num_frames)
             self._upsampler_nf = num_frames
@@ -269,6 +299,60 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
         self._register_coresident_exclusions()
         self._release_shape_buffers()
         logger.info(f"LTX-2.5: serving shape {key} (was {cur}); {len(bank)} other shape(s) stashed")
+        if os.environ.get("LTX_DEBUG_SHAPE_REFS") == "1":
+            self._log_live_shape_modules()
+
+    def _log_live_shape_modules(self) -> None:
+        """Debug (LTX_DEBUG_SHAPE_REFS=1): count live upsampler / conv-decoder instances against the ones the
+        pipeline still holds, and name what keeps an orphan alive."""
+        import gc
+
+        from ...models.upsampler.latent_upsampler_ltx import LTXLatentUpsampler
+        from ...models.vae.vae_ltx import LTXVideoDecoder
+
+        gc.collect()
+        held = {id(self.upsampler), id(self._conv_vae_decoder)}
+        for ups, _unf, dec, _dnf in self.__dict__.get("_shape_bank", {}).values():
+            held |= {id(ups), id(dec)}
+        live = [o for o in gc.get_objects() if isinstance(o, (LTXLatentUpsampler, LTXVideoDecoder))]
+        orphans = [o for o in live if id(o) not in held]
+        logger.info(
+            f"LTX-2.5 refs: {len(live)} live upsampler/decoder objects, {len(held)} held, {len(orphans)} orphaned"
+        )
+        for o in orphans[:2]:
+            refs = [r for r in gc.get_referrers(o) if r is not orphans and r is not live]
+            desc = []
+            for r in refs[:6]:
+                owners = [type(x).__name__ for x in gc.get_referrers(r)[:3] if x is not refs]
+                desc.append(f"{type(r).__name__}{'<-' + ','.join(owners) if owners else ''}")
+            logger.info(f"LTX-2.5 refs: orphan {type(o).__name__} held by {desc}")
+
+    def _register_coresident_exclusions(self) -> None:
+        """Exclusion sets only grow (``register_coresident_exclusions`` adds), so every rebuilt or stashed
+        upsampler / video decoder would stay referenced -- with its TT_DIT_HOST_OFFLOAD host copies -- for the
+        server's life. Drop the ones that are no longer current before re-registering the current ones."""
+        from ...layers.module import Module
+        from ...models.upsampler.latent_upsampler_ltx import LTXLatentUpsampler
+        from ...models.vae.vae_ltx import LTXVideoDecoder
+
+        current = {id(m) for m in (self.upsampler, self.vae_decoder, getattr(self, "_conv_vae_decoder", None))}
+        current.add(id(getattr(self, "_diffvae", None)))
+
+        def stale(x) -> bool:
+            return isinstance(x, (LTXLatentUpsampler, LTXVideoDecoder, DiffVAEDecoder)) and id(x) not in current
+
+        live = [m for m in vars(self).values() if isinstance(m, Module)]
+        live += [s.model for s in getattr(self, "transformer_states", [])]
+        pair = getattr(self, "gemma_encoder_pair", None)
+        if pair is not None:  # wired once, at its first build, against the boot-time decoder
+            live += [m for m in vars(pair).values() if isinstance(m, Module)]
+        for m in live:
+            if m.coresident_exclusions:
+                m.coresident_exclusions = {x for x in m.coresident_exclusions if not stale(x)}
+            peers = getattr(m, "_coresident_peers", None)
+            if peers:
+                m._coresident_peers = [x for x in peers if not stale(x)]
+        super()._register_coresident_exclusions()
 
     def decode_latents(self, *args, **kwargs):
         out = super().decode_latents(*args, **kwargs)
@@ -286,6 +370,63 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
             gc.collect()
         return out
 
+    def _drop_shape_keyed_device_caches(self) -> None:
+        """Device tensors memoized per shape outside the CCL managers: the DiffVAE's neighborhood-attention plans
+        and RoPE tables (instance caches -- clearing only the module-level plan caches left these holding the
+        plans), the key-phase gather indices, and the audio / mask helpers' zero and triangle tables. Each new
+        canvas added a set that nothing freed, so the heap the DiT reloads into shrank with every shape until a
+        stage 2 no longer found a contiguous block. Dropped on shape change only: rebuilding the DiffVAE's
+        plans costs ~11 s at 720p, which a repeat of the same canvas should not pay."""
+        from ...layers import audio_ops
+        from ...layers import neighborhood_attention as na
+        from ...layers.module import Module
+        from ...utils import tensor as tt_tensor
+
+        for cache in (na._GATHER_INDEX_CACHE, audio_ops._ZEROS_CACHE, tt_tensor._tril_cache, tt_tensor._triu_cache):
+            cache.clear()
+        stack = [self._diffvae] if getattr(self, "_diffvae", None) is not None else []
+        while stack:
+            module = stack.pop()
+            for name in ("_plan_cache", "_rope_cache", "_fused_rope_cache"):
+                cache = getattr(module, name, None)
+                if isinstance(cache, dict):
+                    cache.clear()
+            if isinstance(module, Module):
+                stack.extend(child for _, child in module.named_children())
+
+    def release_device_memory(self) -> None:
+        """Recover from a device out-of-memory under dynamic load: page every module off the chips and drop
+        the per-shape device caches and the program cache. Everything reloads on demand (host copies under
+        TT_DIT_HOST_OFFLOAD), so the next generate starts from an empty, unfragmented DRAM."""
+        import gc
+
+        from ...layers.module import Module
+
+        modules = [m for m in vars(self).values() if isinstance(m, Module)]
+        modules += [s.model for s in self.transformer_states]
+        for m in modules:
+            if m.is_loaded():
+                m.deallocate_weights()
+        pair = getattr(self, "gemma_encoder_pair", None)
+        if pair is not None:
+            for m in vars(pair).values():
+                if isinstance(m, Module) and m.is_loaded():
+                    m.deallocate_weights()
+        self._release_shape_buffers()
+        self.mesh_device.clear_program_cache()
+        gc.collect()
+
+    def residency_report(self) -> str:
+        """Which modules hold device weights now, and how many shapes are stashed (server memory log)."""
+        from ...layers.module import Module
+
+        loaded = sorted({name for name, m in vars(self).items() if isinstance(m, Module) and m.is_loaded()})
+        for i, state in enumerate(self.transformer_states):
+            if state.model.is_loaded():
+                loaded.append(f"dit[{i}]")
+        bank = self.__dict__.get("_shape_bank", {})
+        return f"resident [{', '.join(loaded)}]; {len(bank)} stashed shape(s) {sorted(bank)}"
+
     def _release_shape_buffers(self) -> None:
         """Free the device buffers that are cached per shape and would otherwise pile up as the served
         shape changes: CCL ping-pong buffers and the DiffVAE's neighborhood-attention plans. Captured
@@ -301,6 +442,12 @@ class LTX25DistilledPipeline(LTXDistilledPipeline):
         self._t12_io = None
         na_plan._GATHER_DEVICE_PLAN_CACHE.clear()
         na_plan._BRICKED_PLAN_CACHE.clear()
+        if self.dynamic_load:
+            # Not under static loading: its captured traces (the audio decode's at least) hold some of these
+            # tensors, and freeing them let the next eager gen's allocations land where a replay writes --
+            # an I2V after a canvas round trip decoded to noise. The static profile serves two canvases, so
+            # its caches stay bounded anyway.
+            self._drop_shape_keyed_device_caches()
         gc.collect()
         # Conv ops keep their halo/sliding-window config tensors in L1_SMALL for as long as their program is
         # cached, one set per shape; past half the pool, drop the program cache (binaries stay in the JIT cache).
