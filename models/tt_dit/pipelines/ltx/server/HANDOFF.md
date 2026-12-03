@@ -6,8 +6,9 @@ Where the LTX-2.5 (Lightricks/LTX-2.5, distilled) bring-up on QuietBox 2 stands,
 
 - **Branch** `raahem/ltx-2.5` (= `origin/ltx-rt` + `origin/ttp/t48-ltx25-integrated` + this work). Port notes: `models/tt_dit/models/LTX2_5_PORT.md`.
 - **Live** `raahemnabeel/ltx-2.5` on HF: public and listed in the tt-model catalog (2026-12-03). Container package
-  (tt-model v5.1, kind `tt-dit-server`), image `tt-model/ltx-2.5:6ecbf759e9f4` built from tag `published/ltx-2.5`
-  (the go-live fixes commit). Profiles `p300x2` (default) and `p300x2-fast`.
+  (tt-model v5.1, kind `tt-dit-server`), image `tt-model/ltx-2.5:3e460296bb2c` built from tag `published/ltx-2.5`
+  (go-live fixes + the Gemma-trace fix + demo/samples card, republished 2026-12-03; first release was `6ecbf759e9f4`).
+  Visibility: `HfApi().update_repo_settings(repo, private=False)` (the `hf repos settings --no-private` form errors). Profiles `p300x2` (default) and `p300x2-fast`.
   - Release gate on the built image: cold first boot 2322 s (precompile 1347 s), warm boot 280 s, fast boot 251 s;
     byte-identical repeats after canvas churn and after I2V; fast off-shape requests 422; a fresh Hub pull reproduces
     the gate's bytes.
