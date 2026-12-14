@@ -9,18 +9,39 @@ core the class is therefore not the one in ``sys.modules``, and plain pickle ref
 ``PicklingError: Can't pickle <class 'transformers_modules.hf_config.<hash>.configuration_inkling2.Inkling2LoopTTConfig'>:
 it's not the same object as ...``. This routes ``tt_cohost.rpc.send`` through ForkingPickler, so vLLM's reducer
 carries the config by value as it does between its own processes; the device host reads it with plain
-``pickle.loads`` as before. Remove once tt-cohost pickles this way itself.
+``pickle.loads`` as before. ForkingPickler's descriptor-passing reducers (torch tensors and storages, sockets,
+Connections) are left out: they hand the receiver a file descriptor to fetch through multiprocessing's resource
+sharer, which only a child of the sender can authenticate to, so the first shared-memory tensor in a worker call
+killed the device host ("digest received was wrong", 2026-12-02). Those objects go by value, as with plain pickle.
+Remove once tt-cohost pickles this way itself (tt-cohost rpc.dumps).
 """
 import importlib.abc
 import importlib.machinery
 import sys
 
 
+_FD_MODULES = ("torch", "socket", "multiprocessing")
+
+
 def _patch(rpc):
+    import copyreg
+    import io
+    import pickle
     from multiprocessing.reduction import ForkingPickler
 
+    def dumps(obj):
+        table = copyreg.dispatch_table.copy()
+        for cls, reduce in ForkingPickler._extra_reducers.items():
+            if cls.__module__.split(".")[0] not in _FD_MODULES:
+                table[cls] = reduce
+        buf = io.BytesIO()
+        pickler = pickle.Pickler(buf, protocol=5)
+        pickler.dispatch_table = table
+        pickler.dump(obj)
+        return buf.getvalue()
+
     def send(sock, obj):
-        data = bytes(ForkingPickler.dumps(obj, protocol=5))
+        data = dumps(obj)
         sock.sendall(rpc._HEADER.pack(len(data)) + data)
 
     rpc.send = send

@@ -12,8 +12,8 @@ auxiliary_weights:
 kind: cohost
 arch: blackhole
 runtime:
-  # the published Inkling-2-Mini package image (raahemnabeel/inkling-2-mini @ d881182d): its tt-metal, vLLM 0.26 and plugin
-  base_image: tt-model/inkling-2-mini:6342b70a70a6
+  # the published Inkling-2-Mini package image (raahemnabeel/inkling-2-mini, b6ea566ae263: plugin 8d7a0f4 end_message fix): its tt-metal, vLLM 0.26 and plugin
+  base_image: tt-model/inkling-2-mini:b6ea566ae263
   tt_cohost:
     repo: https://github.com/jashansinghTT/tt-cohost
     ref: 4c114bf7429e2a90388d06132a8e52e42ef32571

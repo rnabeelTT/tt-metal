@@ -8,7 +8,7 @@ set -euo pipefail
 OUT=${1:?usage: stage.sh <out_dir>}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ORN=$HERE/../cohost_ornith_qwen3vl
-BASE=${BASE:-tt-model/inkling-2-mini:6342b70a70a6}
+BASE=${BASE:-tt-model/inkling-2-mini:b6ea566ae263}
 QWEN3VL=${QWEN3VL:-tt-model/qwen3-vl-embedding-8b:03461ae75cdb}
 rm -rf "$OUT"; mkdir -p "$OUT/models/autoports" "$OUT/models/common"
 
