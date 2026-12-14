@@ -168,7 +168,9 @@ card:
     | L1 held per core | 227.1 KiB |
 
     | Ready time, warm caches | 3 min 51 s |'
-  limitations: '- **Validated on hardware (2026-12-01), profile `vision`:** embeddings and rerank scores identical with Inkling
+  limitations: '- **Rebuilt 2026-12-03 on Inkling-2-Mini `b6ea566ae263`** (vllm-tt-plugin `8d7a0f4`: answers to requests with tools no longer start with `<|end_message|>`). Checked on hardware 2026-12-03: 102 recorded deep-research agent requests (6 at a time, 400 tokens) in three passes, with the embedder and reranker idle, both busy the whole time (1,023 embed and 1,237 rerank requests, 0 errors), then idle again: 0 bad answers, 0 `<|end_message|>`, 0 programs compiled after trace capture. 10 long agent requests (1.5k to 13k prompt tokens), greedy: identical idle vs busy; 6 of 10 identical after the load (early rewordings, as in the known issue below).
+
+    - **Validated on hardware (2026-12-01), profile `vision`:** embeddings and rerank scores identical with Inkling
     idle and busy, before and after load; against the single-model packages, text embeddings cosine 0.9994 (min 0.9990), page-image
     embeddings cosine 0.989 (min 0.984; every page nearest its own reference), rerank scores within 0.034; the reranker ranks the
     source page first 8/8 (as alone). Inkling greedy output identical for 8 concurrent requests with the 8B models idle and busy,
